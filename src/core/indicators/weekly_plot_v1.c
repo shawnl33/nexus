@@ -105,10 +105,65 @@ static int long_save_ok(const tr_wplot_config_t *cfg, const tr_wplot_bar_t *b) {
     return 1;
 }
 
+static int self_1m(const tr_wplot_bar_t *b);
+static int d3_1m(const tr_wplot_bar_t *b);
+
 static int minute_of(int64_t hhmmss) {
     int64_t hour = hhmmss / 10000;
     int64_t minute = (hhmmss / 100) % 100;
     return (int)(hour * 60 + minute);
+}
+
+static void plot_gap_push(tr_wplot_t *st, const tr_wplot_bar_t *b) {
+    int minute = minute_of(b->stime);
+    int i;
+    int aligned = self_1m(b) && d3_1m(b) && b->d3_date == b->sdate && b->d3_time == b->stime &&
+                  b->close > 0.0 && b->d3_close > 0.0;
+    st->gap_entry = 0;
+    if (!aligned) {
+        st->gap_n = 0;
+        return;
+    }
+    if (st->gap_n > 0 &&
+        (b->sdate != st->gap_sdate || b->bdate != st->gap_bdate || minute - st->gap_min[0] != 1)) {
+        st->gap_n = 0;
+    }
+    for (i = 29; i >= 1; i--) {
+        st->gap_c[i] = st->gap_c[i - 1];
+        st->gap_p[i] = st->gap_p[i - 1];
+        st->gap_min[i] = st->gap_min[i - 1];
+    }
+    st->gap_c[0] = b->close;
+    st->gap_p[0] = b->d3_close;
+    st->gap_min[0] = minute;
+    st->gap_sdate = b->sdate;
+    st->gap_bdate = b->bdate;
+    if (st->gap_n < 30) {
+        st->gap_n++;
+    }
+    if (st->gap_n < 30) {
+        return;
+    }
+    {
+        double worst = 0.0;
+        for (i = 0; i < 30; i++) {
+            if (st->gap_min[0] - st->gap_min[i] != i || !(st->gap_c[i] > 0.0) || !(st->gap_p[i] > 0.0)) {
+                return;
+            }
+        }
+        for (i = 0; i < 15; i++) {
+            double self_ret = (st->gap_c[i] / st->gap_c[i + 15] - 1.0) * 100.0;
+            double opp_ret = (st->gap_p[i] / st->gap_p[i + 15] - 1.0) * 100.0;
+            double diff = self_ret - opp_ret;
+            if (diff < 0.0) {
+                diff = -diff;
+            }
+            if (diff > worst) {
+                worst = diff;
+            }
+        }
+        st->gap_entry = worst < 150.0;
+    }
 }
 
 static int self_1m(const tr_wplot_bar_t *b) {
@@ -238,6 +293,10 @@ int tr_wplot_eval(tr_wplot_t *st, const tr_wplot_bar_t *bar, tr_wplot_out_t *out
     }
     if (st->side == TR_WPLOT_LONG) {
         double rate = 0.0;
+        plot_gap_push(st, bar);
+        if (!st->gap_entry) {
+            meet = 0;
+        }
         int have = bar->d2_has_gap && bar->d2_prev_close > 0.0 && bar->d2_day_open > 0.0;
         if (st->range_date != bar->sdate) {
             st->range_block = 0;

@@ -67,6 +67,29 @@ static tr_wplot_bar_t meet_bar(int64_t date, int64_t t) {
     return b;
 }
 
+static int64_t hhmm_min(int minute) {
+    return (int64_t)(minute / 60) * 10000 + (int64_t)(minute % 60) * 100;
+}
+
+static void prime_long(tr_wplot_t *st, const tr_wplot_bar_t *bar) {
+    int sig = (int)(bar->stime / 10000) * 60 + (int)((bar->stime / 100) % 100);
+    int i;
+    tr_wplot_out_t ignore;
+    for (i = 29; i >= 1; i--) {
+        tr_wplot_bar_t w = *bar;
+        int64_t t = hhmm_min(sig - i);
+        w.stime = t;
+        w.d2_time = t;
+        w.d3_time = t;
+        w.next_stime = hhmm_min(sig - i + 1);
+        w.d2_day_index = bar->d2_day_index - i;
+        w.sq_ratio = 40.0;
+        w.sq_release = 0;
+        w.three_ratio = 200.0;
+        TR_CHECK(tr_wplot_eval(st, &w, &ignore) == 0);
+    }
+}
+
 static void cheap(tr_wplot_bar_t *b) {
     b->high = 2.4;
     b->low = 1.6;
@@ -214,6 +237,7 @@ static void test_long_three_gates(void) {
 
     b.d2_day_index = 40;
     cheap(&b);
+    prime_long(&st, &b);
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);
     TR_CHECK(near(o.link, 2.1));
     TR_CHECK(near(o.ret, 0.0));
@@ -235,6 +259,7 @@ static void test_long_three_gates(void) {
     TR_CHECK(o.link_on == 0);
     b.three_ratio = 69.0;
     cheap(&b);
+    prime_long(&st, &b);
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);
     TR_CHECK(o.link_on == 1);
 
@@ -246,6 +271,7 @@ static void test_long_three_gates(void) {
     TR_CHECK(o.link_on == 0);
     b.three_ratio = 50.0;
     cheap(&b);
+    prime_long(&st, &b);
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);
     TR_CHECK(o.link_on == 1);
 
@@ -254,6 +280,7 @@ static void test_long_three_gates(void) {
     b.d2_day_index = 40;
     b.price_ratio = 100.0;
     cheap(&b);
+    prime_long(&st, &b);
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);
     TR_CHECK(o.link_on == 1);
 }
@@ -278,6 +305,7 @@ static void test_long_friday_morning(void) {
 
     b.d2_time = 90000;
     cheap(&b);
+    prime_long(&st, &b);
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);
     TR_CHECK(o.link_on == 1);
 
@@ -287,6 +315,7 @@ static void test_long_friday_morning(void) {
     b.three_ratio = 10.0;
     b.price_ratio = 100.0;
     cheap(&b);
+    prime_long(&st, &b);
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);
     TR_CHECK(o.link_on == 1);
 
@@ -296,6 +325,7 @@ static void test_long_friday_morning(void) {
     b.three_ratio = 40.0;
     b.price_ratio = 100.0;
     cheap(&b);
+    prime_long(&st, &b);
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);
     TR_CHECK(o.link_on == 1);
 }
@@ -331,6 +361,7 @@ static void test_long_morning_high(void) {
     b.d2_day_index = 195;
     b.three_ratio = 60.0;
     cheap(&b);
+    prime_long(&st, &b);
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);
     TR_CHECK(o.link_on == 1);
 
@@ -355,6 +386,7 @@ static void test_long_return_uses_next_open(void) {
     tr_wplot_out_t o;
     fresh(&st, TR_WPLOT_LONG);
     cheap(&b);
+    prime_long(&st, &b);
     b.open = 9.0;
     b.d3_open = 10.0;
     TR_CHECK(tr_wplot_eval(&st, &b, &o) == 0);

@@ -2,10 +2,10 @@
 #define TR_WEEKLY_PAIR_V1_H
 
 /* 위클리 옵션 페어 주문.
- * 양매수 V9: reference/yeslanguage/signals/#우드스탁_위클리_페어시스템_양매수.txt
- *   (2026-11-22). 손익은 신호 다음 1분 봉 시가. 공통손절은 -20 고정.
- *   호가·평탄 반감의 평탄선은 WSF_KSValues1mV1 곡선회귀선_평탄이다.
- *   KFDayFutureValuesV3의 스윙연결 0·기세무시틱 1은 그 선을 바꾸지 않는다.
+ * 양매수 V16: reference/yeslanguage/signals/#우드스탁_위클리_페어시스템_양매수.txt
+ *   (2026-11-29). 손익은 신호 다음 1분 봉 시가. 공통손절은 -20이 연속 2봉.
+ *   1차 목표는 합산 +10. 최근 15분 콜풋 격차 150pp면 신규 진입을 막는다.
+ *   호가평탄반감30은 없다.
  * 양매수 V34: 같은 계열의 이전 사슬.
  * 양매도 V3:  reference/yeslanguage/signals/#우드스탁_위클리_페어시스템_양매도.txt 704~1076.
  * V34와 양매도는 청산 사슬이 같고 V12 양매수는 1차 다음 봉부터 요일과 관계없이 2차 추적을 쓴다.
@@ -230,7 +230,7 @@ typedef struct {
     int high_block; /* 오전 고가 20 초과가 한쪽이라도 3봉이면 그날 진입 금지 */
     int morn_hi_any; /* 오전 고가 20 초과가 한 봉이라도 있으면 오전 진입 금지, 오후 삼선 상한 70 */
     int entry_path; /* V12 양매수 1 삼선, 2 압축해제. 0이면 이전 주문명 */
-    /* V9. 호가 반감(사유 19)은 계산하지 않는다. */
+    /* V16. 사유 19 호가평탄반감30은 주문하지 않는다. */
     int v9_saw10;
     int v9_early_done;
     int v9_book_done;
@@ -264,6 +264,30 @@ typedef struct {
     int64_t v9_hist_date;
     double v9_p[6];
     int32_t v9_m[6];
+    /* V16. 격차 창은 포지션과 별개로 당일 1분봉을 쌓는다. */
+    int v16_stop_run;
+    int v16_stop_prev;
+    int v16_saw30;
+    int v16_single;
+    int32_t v16_single_bar;
+    double v16_half;
+    int32_t v16_guard_min;
+    int64_t v16_guard_date;
+    double v16_guard_peak;
+    double v16_guard_line;
+    double v16_guard_line_prev;
+    int v16_guard_run;
+    int v16_guard_run_prev;
+    int32_t v16_guard_seen;
+    int v16_guard_allow;
+    int32_t v16_sig_bar;
+    double gap_c[30];
+    double gap_p[30];
+    int32_t gap_min[30];
+    int64_t gap_sdate;
+    int64_t gap_bdate;
+    int gap_n;
+    int gap_entry;
 } tr_wpair_rt;
 
 typedef struct {

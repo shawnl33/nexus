@@ -104,6 +104,10 @@ static const char *exit_all_name(int reason, int v12) {
         return "잔량1차절반손절";
     case 18:
         return "익절후압축손실청산";
+    case 26:
+        return "합산30후10미만전량";
+    case 27:
+        return "일차후10분수익보호";
     default:
         return "기타청산";
     }
@@ -184,20 +188,20 @@ static int minute_of(int64_t hhmmss) {
     return (int)(hour * 60 + minute);
 }
 
-/* 잔량 30% 반올림. 최소 1, 최대 잔량. 2→1, 3→1, 5→2. */
-static int32_t round_pct30(int32_t qty) {
-    int32_t rounded;
-    if (qty < 1) {
+/* V16: 잔량 30% 버림. 2개 이상이면 최소 1, 마지막 1개는 남긴다. 7→2, 3→1, 2→1. */
+static int32_t floor_pct30(int32_t qty) {
+    int32_t cut;
+    if (qty < 2) {
         return 0;
     }
-    rounded = (int32_t)((double)qty * 0.3 + 0.5);
-    if (rounded < 1) {
-        rounded = 1;
+    cut = (int32_t)((double)qty * 0.3);
+    if (cut < 1) {
+        cut = 1;
     }
-    if (rounded > qty) {
-        rounded = qty;
+    if (cut > qty - 1) {
+        cut = qty - 1;
     }
-    return rounded;
+    return cut;
 }
 
 static void v9_reset(tr_wpair_rt *r, int32_t qty, int minute, int64_t date) {
@@ -231,6 +235,22 @@ static void v9_reset(tr_wpair_rt *r, int32_t qty, int minute, int64_t date) {
     r->v9_hist_n = 0;
     r->v9_last_bar = -1;
     r->v9_hist_date = 0;
+    r->v16_stop_run = 0;
+    r->v16_stop_prev = 0;
+    r->v16_saw30 = 0;
+    r->v16_single = 0;
+    r->v16_single_bar = -1;
+    r->v16_half = 0.0;
+    r->v16_guard_min = -1;
+    r->v16_guard_date = 0;
+    r->v16_guard_peak = 0.0;
+    r->v16_guard_line = 0.0;
+    r->v16_guard_line_prev = 0.0;
+    r->v16_guard_run = 0;
+    r->v16_guard_run_prev = 0;
+    r->v16_guard_seen = -1;
+    r->v16_guard_allow = 0;
+    r->v16_sig_bar = -1;
 }
 
 /* 이전 유효봉을 [1]..[5]에 둔 뒤 이번 합산수익률을 기록한다. */
@@ -411,6 +431,122 @@ static int ranges_meet(const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b) {
     return 0;
 }
 
+/* 월·목 또는 만기당일지정은 5%, 수·금은 3.5%. 그 요일은 신호 수익률의 절반. */
+static double half_stop_width(double basis_pct, int64_t bdate, int expiry_override) {
+    double width = basis_pct * 0.5;
+    int dow = yl_dow(bdate);
+    if (expiry_override || dow == 1 || dow == 4) {
+        return dmin(width, 5.0);
+    }
+    if (dow == 3 || dow == 5) {
+        return dmin(width, 3.5);
+    }
+    return width;
+}
+
+static void v16_arm_guard(tr_wpair_rt *r, const tr_wpair_bar_t *b, double pct, double width) {
+    r->v16_half = width;
+    r->v16_guard_min = minute_of(b->stime);
+    r->v16_guard_date = b->sdate;
+    r->v16_guard_peak = pct;
+    r->v16_guard_line = 0.0;
+    r->v16_guard_line_prev = 0.0;
+    r->v16_guard_run = 0;
+    r->v16_guard_run_prev = 0;
+    r->v16_guard_seen = -1;
+    r->v16_guard_allow = 0;
+}
+
+/* 직전 완료봉만 센다. 최고 10/15/20 → 보호 3/7/10. 같은 보호선으로 2봉. */
+static void v16_guard_see(tr_wpair_rt *r, const tr_wpair_bar_t *b) {
+    int minute = minute_of(b->stime);
+    r->v16_guard_allow = 0;
+    if (r->v16_guard_min < 0 || r->v16_guard_date != b->sdate) {
+        return;
+    }
+    if (!r->first_done && !r->v16_single) {
+        return;
+    }
+    r->v16_guard_run = 0;
+    if (r->v9_hist_n >= 1 && minute - r->v9_m[1] == 1) {
+        double prev = r->v9_p[1];
+        double line = 0.0;
+        r->v16_guard_peak = dmax(r->v16_guard_peak, prev);
+        if (r->v16_guard_peak >= 20.0) {
+            line = 10.0;
+        } else if (r->v16_guard_peak >= 15.0) {
+            line = 7.0;
+        } else if (r->v16_guard_peak >= 10.0) {
+            line = 3.0;
+        }
+        r->v16_guard_line = line;
+        if (r->v9_m[1] - r->v16_guard_min >= 10 && line > 0.0 && prev <= line) {
+            r->v16_guard_run = 1;
+            if (r->v16_guard_seen == r->v9_m[1] - 1 && r->v16_guard_line_prev == line) {
+                r->v16_guard_run = r->v16_guard_run_prev + 1;
+            }
+        }
+        r->v16_guard_seen = r->v9_m[1];
+        r->v16_guard_allow = r->v16_guard_run >= 2;
+    } else {
+        r->v16_guard_seen = -1;
+    }
+    r->v16_guard_run_prev = r->v16_guard_run;
+    r->v16_guard_line_prev = r->v16_guard_line;
+}
+
+/* 최근 30개 연속 1분봉. 15개 창의 콜풋 15분 변화율 격차가 150pp 미만일 때만 진입. */
+static void gap_push(tr_wpair_rt *r, const tr_wpair_bar_t *b) {
+    int minute = minute_of(b->stime);
+    int i;
+    int aligned = b->compress == 2 && b->interval == 1 && b->d3_compress == 2 && b->d3_interval == 1 &&
+                  b->d3_date == b->sdate && b->d3_time == b->stime && b->close > 0.0 && b->d3_close > 0.0;
+    r->gap_entry = 0;
+    if (!aligned) {
+        r->gap_n = 0;
+        return;
+    }
+    if (r->gap_n > 0 && (b->sdate != r->gap_sdate || b->bdate != r->gap_bdate || minute - r->gap_min[0] != 1)) {
+        r->gap_n = 0;
+    }
+    for (i = 29; i >= 1; i--) {
+        r->gap_c[i] = r->gap_c[i - 1];
+        r->gap_p[i] = r->gap_p[i - 1];
+        r->gap_min[i] = r->gap_min[i - 1];
+    }
+    r->gap_c[0] = b->close;
+    r->gap_p[0] = b->d3_close;
+    r->gap_min[0] = minute;
+    r->gap_sdate = b->sdate;
+    r->gap_bdate = b->bdate;
+    if (r->gap_n < 30) {
+        r->gap_n++;
+    }
+    if (r->gap_n < 30) {
+        return;
+    }
+    {
+        double worst = 0.0;
+        for (i = 0; i < 30; i++) {
+            if (r->gap_min[0] - r->gap_min[i] != i || !(r->gap_c[i] > 0.0) || !(r->gap_p[i] > 0.0)) {
+                return;
+            }
+        }
+        for (i = 0; i < 15; i++) {
+            double self_ret = (r->gap_c[i] / r->gap_c[i + 15] - 1.0) * 100.0;
+            double opp_ret = (r->gap_p[i] / r->gap_p[i + 15] - 1.0) * 100.0;
+            double diff = self_ret - opp_ret;
+            if (diff < 0.0) {
+                diff = -diff;
+            }
+            if (diff > worst) {
+                worst = diff;
+            }
+        }
+        r->gap_entry = worst < 150.0;
+    }
+}
+
 static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
     tr_wpair_rt *r = &st->now;
     const tr_wpair_config_t *cfg = &st->cfg;
@@ -447,6 +583,9 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                        b->d3_close > 0.0;
 
     clear_order(r);
+    if (v12) {
+        gap_push(r, b);
+    }
 
     if (side > 0 && r->high_date != b->bdate) {
         r->high_date = b->bdate;
@@ -567,15 +706,6 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
     if (held && r->first_pending && r->contracts <= r->first_prev_qty - r->first_qty) {
         r->first_pending = 0;
     }
-    if (held && v12 && r->holding && r->v9_prev_qty > r->contracts && r->contracts > 0 &&
-        r->v9_follow_min < 0 && b->open > 0.0 && b->d3_open > 0.0 &&
-        r->self_entry > 0.0 && r->opp_entry > 0.0) {
-        const double open_pct = ((b->open / r->self_entry - 1.0) + (b->d3_open / r->opp_entry - 1.0)) * 50.0;
-        if (open_pct > 0.0) {
-            r->v9_follow_min = minute_of(b->stime);
-            r->v9_follow_date = b->sdate;
-        }
-    }
     if (held && v12 && r->contracts > 0) {
         r->v9_prev_qty = r->contracts;
     }
@@ -594,6 +724,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
 
     if (held) {
         int rec_ok = 0;
+        int v16_pre = 1;
         /* 양매수.txt 864~871. 시간 청산은 모델이 없어도 실행되고 사유 4를 덮어쓴다. */
         if (b->stime >= cfg->flat_time ||
             (b->next_sdate == b->sdate && b->next_stime >= cfg->flat_time) ||
@@ -637,15 +768,36 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                     r->rec_cur_loss = r->pair_pct < 0.0 ? 1 : 0;
                     r->rec_loss += r->rec_cur_loss;
                 }
-                goal = r->rec_meet >= 3.0 ? 5.0 : 10.0;
-                rec_ok = r->rec_meet > 0.0 && r->rec_bar == b->d2_day_index && r->rec_total > 0 &&
+                goal = v12 ? 5.0 : (r->rec_meet >= 3.0 ? 5.0 : 10.0);
+                rec_ok = r->rec_meet > 0.0 && (!v12 || r->rec_meet >= 3.0) &&
+                         r->rec_bar == b->d2_day_index && r->rec_total > 0 &&
                          r->rec_loss * 100 >= r->rec_total * 70 && r->entry_fut_bar >= 0 &&
                          r->entry_fut_date == b->sdate && r->entry_elapsed >= 30 &&
                          r->pair_pct >= goal && !r->low_done && !r->first_done && !r->first_pending &&
+                         !r->v16_single && !r->v9_time_done &&
                          r->contracts >= 2 && cfg->low_cut_pct > 0.0;
             }
             r->self_resid_pct = sgn * (self_px - r->self_entry) / r->self_entry * 100.0;
-            if (v12 && cfg->split_exit == 1 && r->first_done && !r->first_pending) {
+            if (v12 && cfg->split_exit == 1 && r->contracts == 1 && !r->first_done &&
+                !r->first_pending && !r->v16_single && second_time_valid) {
+                const int minute_now = minute_of(b->stime);
+                const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0
+                                             ? minute_now - r->v9_entry_min
+                                             : -1;
+                const int one_target = r->pair_pct >= 10.0 ||
+                                       (since_entry >= 30 && b->sq_ready == 1 && b->sq_ratio < 50.0 &&
+                                        r->pair_pct >= 7.0);
+                if (one_target) {
+                    r->v16_single = 1;
+                    r->v16_single_bar = b->d2_day_index;
+                    r->first_basis_pct = r->pair_pct;
+                    v16_arm_guard(r, b, r->pair_pct,
+                                  half_stop_width(r->pair_pct, b->bdate, cfg->expiry_override == 1));
+                    r->low_pending = 0;
+                }
+            }
+            if (v12 && cfg->split_exit == 1 &&
+                ((r->first_done && !r->first_pending) || r->v16_single)) {
                 const double interval = dmax(0.01, cfg->trail_interval);
                 if (!r->trail_active && second_time_valid &&
                     r->pair_pct >= cfg->take_pct * 4.0) {
@@ -671,18 +823,48 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 }
             }
             if (v12 && d2_sync(b)) {
+                const int minute_now = minute_of(b->stime);
                 v9_observe(r, b, r->pair_pct);
-            }
-            {
-                /* V9: 양매수 공통손절은 -20 고정. 삼선 40 미도달 -25 예외는 없다. */
-                double stop = v12 ? 20.0 : cfg->stop_pct;
-                if (r->pair_pct <= -stop) {
-                    r->exit_req = 1;
-                    r->exit_reason = 2;
+                if (r->pair_pct >= 30.0) {
+                    r->v16_saw30 = 1;
                 }
+                if (r->pair_pct <= -20.0) {
+                    r->v16_stop_run = 1;
+                    if (r->v9_hist_n >= 1 && minute_now - r->v9_m[1] == 1) {
+                        r->v16_stop_run = r->v16_stop_prev + 1;
+                    }
+                } else {
+                    r->v16_stop_run = 0;
+                }
+                r->v16_stop_prev = r->v16_stop_run;
+                v16_guard_see(r, b);
+            } else if (v12) {
+                r->v16_stop_run = 0;
+                r->v16_stop_prev = 0;
+            }
+            if (v12) {
+                const int minute_now = minute_of(b->stime);
+                const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0
+                                             ? minute_now - r->v9_entry_min
+                                             : -1;
+                const int v16_target = second_time_valid &&
+                                       (r->pair_pct >= 10.0 ||
+                                        (cfg->split_exit == 1 && since_entry >= 30 && b->sq_ready == 1 &&
+                                         b->sq_ratio < 50.0 && r->pair_pct >= 7.0));
+                v16_pre = !r->first_done && !r->first_pending && !r->v16_single && !v16_target;
+            }
+            if (v12 && r->v16_saw30 && r->pair_pct < 10.0 && r->contracts > 0) {
+                r->exit_req = 1;
+                r->exit_reason = 26;
+            } else if (v12 && r->v16_stop_run >= 2) {
+                r->exit_req = 1;
+                r->exit_reason = 2;
+            } else if (!v12 && cfg->stop_pct > 0.0 && r->pair_pct <= -cfg->stop_pct) {
+                r->exit_req = 1;
+                r->exit_reason = 2;
             }
             if (r->exit_req) {
-                /* 위에서 손절을 정했다. 아래 사슬은 손절이 아닐 때만 탄다. */
+                /* 전량 보호가 먼저다. 아래 사슬은 그 경우가 아닐 때만 탄다. */
             } else if (v12) {
                 const int minute = minute_of(b->stime);
                 const int sq60 = b->sq_ready == 1 && b->sq_ratio < 60.0;
@@ -691,6 +873,14 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                                              : -1;
                 const int elapsed30 = since_entry >= 30;
                 const int hist5 = r->v9_hist_n >= 5 && minute - r->v9_m[5] == 5;
+                const int v16_target = second_time_valid &&
+                                       (r->pair_pct >= 10.0 ||
+                                        (cfg->split_exit == 1 && since_entry >= 30 && b->sq_ready == 1 &&
+                                         b->sq_ratio < 50.0 && r->pair_pct >= 7.0));
+                const int decline = r->v9_hist_n >= 3 && minute - r->v9_m[1] == 1 &&
+                                    r->v9_m[1] - r->v9_m[2] == 1 && r->v9_m[2] - r->v9_m[3] == 1 &&
+                                    r->v9_p[3] > r->v9_p[2] && r->v9_p[2] > r->v9_p[1] &&
+                                    r->v9_p[1] >= 8.0 && r->pair_pct <= r->v9_p[1];
                 int full_ok;
                 int v9_reason = 0;
                 if (r->v9_full_qty > 0 && r->contracts < r->v9_full_qty) {
@@ -701,73 +891,69 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 }
                 full_ok = r->v9_full_qty > 0 && r->contracts == r->v9_full_qty &&
                           !r->v9_full_cut && !r->first_pending && !r->low_pending;
-                if (r->v9_saw10 && r->first_done && !r->first_pending && r->contracts > 0 &&
-                    r->contracts < r->first_prev_qty && b->sq_ready == 1 && b->sq_ratio < 40.0 &&
-                    r->pair_pct < 0.0) {
+                if (r->contracts > 0 && b->sq_ready == 1 && b->sq_ratio < 40.0 && r->pair_pct < 0.0 &&
+                    ((r->first_done && r->v16_sig_bar >= 0 && b->d2_day_index > r->v16_sig_bar) ||
+                     (r->v16_single && r->v16_single_bar >= 0 && b->d2_day_index > r->v16_single_bar))) {
                     r->exit_req = 1;
                     r->exit_reason = 18;
-                } else if (cfg->split_exit == 1 && r->first_done && !r->first_pending &&
-                    r->first_basis_pct > 0.0 && r->pair_pct <= -r->first_basis_pct * 0.5) {
+                } else if (cfg->split_exit == 1 && r->v16_half > 0.0 && r->pair_pct <= -r->v16_half &&
+                           ((r->first_done && !r->first_pending) || r->v16_single)) {
                     r->exit_req = 1;
                     r->exit_reason = 16;
-                } else if (cfg->split_exit == 1 && r->first_done && !r->first_pending &&
+                } else if (cfg->split_exit == 1 &&
+                           ((r->first_done && !r->first_pending) || r->v16_single) &&
                            r->trail_active && r->pair_pct <= r->trail_protect) {
                     r->exit_req = 1;
                     r->exit_reason = 14;
-                } else if (!r->v9_follow_done && r->v9_follow_min >= 0 && r->v9_follow_date == b->sdate &&
-                           r->v9_entry_date == b->sdate && since_entry >= 120 &&
-                           minute - r->v9_follow_min >= 60 && !r->first_pending && r->contracts > 0 &&
-                           b->sq_ready == 1 && b->sq_ratio < 40.0 && r->pair_pct >= 8.0) {
-                    v9_reason = 24;
-                } else if (!r->first_done && !r->first_pending && elapsed30 &&
-                           b->sq_ready == 1 && b->sq_ratio < 50.0 && r->pair_pct >= 7.0) {
+                } else if (r->v16_guard_allow && r->contracts > 0) {
+                    r->exit_req = 1;
+                    r->exit_reason = 27;
+                } else if (!r->first_done && !r->first_pending && !r->v16_single && r->contracts >= 2 &&
+                           v16_target) {
                     r->exit_req = 1;
                     r->exit_reason = expiry ? 9 : 1;
-                } else if (!r->v9_time_done && !r->v9_early_done && elapsed30 && sq60 && full_ok &&
-                           r->v9_trough < -9.0 && r->v9_obs > 0 &&
-                           r->v9_loss * 100 >= r->v9_obs * 70 && r->v9_recovering &&
-                           r->pair_pct < 0.0 && r->v9_recover_high - r->pair_pct >= 2.0) {
+                } else if (!r->v9_follow_done && r->v9_follow_min >= 0 && r->v9_follow_date == b->sdate &&
+                           r->v9_entry_date == b->sdate && since_entry >= 120 &&
+                           minute - r->v9_follow_min >= 60 && !r->first_pending && r->contracts >= 2 &&
+                           b->sq_ready == 1 && b->sq_ratio < 40.0 && r->pair_pct >= 8.0 && decline) {
+                    v9_reason = 24;
+                } else if (v16_pre && r->contracts >= 2 && !r->v9_time_done && since_entry >= 15 &&
+                           b->sq_ready == 1 && b->sq_ratio < 50.0 && r->pair_pct >= 5.0 &&
+                           r->v9_hist_n >= 1 && minute - r->v9_m[1] == 1 && r->v9_p[1] >= 5.0 &&
+                           r->pair_pct < r->v9_p[1]) {
+                    v9_reason = 25;
+                } else if (v16_pre && r->contracts >= 2 && !r->v9_time_done && !r->v9_early_done &&
+                           elapsed30 && sq60 && full_ok && r->v9_trough < -9.0 && r->v9_obs > 0 &&
+                           r->v9_loss * 100 >= r->v9_obs * 70 && r->v9_recovering && r->pair_pct < 0.0 &&
+                           r->v9_recover_high - r->pair_pct >= 2.0) {
                     v9_reason = 22;
-                } else if (!r->v9_time_done && !r->v9_early_done && elapsed30 && sq60 && full_ok &&
-                           r->v9_peak >= 5.0 && r->v9_peak <= 10.0 && r->v9_peak_min >= 0 &&
-                           minute - r->v9_peak_min >= 10 && r->pair_pct < 0.0 &&
+                } else if (v16_pre && r->contracts >= 2 && !r->v9_time_done && !r->v9_early_done &&
+                           elapsed30 && sq60 && full_ok && r->v9_peak >= 5.0 && r->v9_peak <= 10.0 &&
+                           r->v9_peak_min >= 0 && minute - r->v9_peak_min >= 10 && r->pair_pct < 0.0 &&
                            r->v9_hist_n >= 2 && r->v9_p[1] < 0.0 && r->v9_p[2] < 0.0 &&
                            minute - r->v9_m[1] == 1 && minute - r->v9_m[2] == 2) {
                     v9_reason = 23;
-                } else if (!r->v9_time_done && !r->v9_early_done && sq60 && r->v9_entry_date == b->sdate &&
-                           r->contracts > 0 && !r->first_pending && elapsed30 && r->v9_saw_m10 &&
-                           r->v9_peak < 5.0 && r->pair_pct < 0.0 && hist5 &&
-                           r->pair_pct < r->v9_p[5]) {
+                } else if (v16_pre && r->contracts >= 2 && !r->v9_time_done && !r->v9_early_done && sq60 &&
+                           r->v9_entry_date == b->sdate && !r->first_pending && elapsed30 && r->v9_saw_m10 &&
+                           r->v9_peak < 5.0 && r->pair_pct < 0.0 && hist5 && r->pair_pct < r->v9_p[5]) {
                     v9_reason = 20;
-                } else if (!r->v9_time_done && !r->v9_early_done && sq60 && r->v9_entry_date == b->sdate &&
-                           r->contracts > 0 && !r->first_pending && full_ok && r->v9_peak >= 5.0 &&
-                           r->v9_peak <= 10.0 && r->v9_peak_min >= 0 &&
-                           minute - r->v9_peak_min >= 10 && r->pair_pct > 0.0 &&
-                           r->pair_pct < r->v9_peak * 0.5) {
+                } else if (v16_pre && r->contracts >= 2 && !r->v9_time_done && !r->v9_early_done && sq60 &&
+                           r->v9_entry_date == b->sdate && !r->first_pending && full_ok && r->v9_peak >= 5.0 &&
+                           r->v9_peak <= 10.0 && r->v9_peak_min >= 0 && minute - r->v9_peak_min >= 10 &&
+                           r->pair_pct > 0.0 && r->pair_pct < r->v9_peak * 0.5) {
                     v9_reason = 21;
-                } else if (!r->v9_time_done && !r->v9_book_done && !r->first_pending && r->contracts > 0 &&
-                           r->v9_book_flip && r->v9_book_min >= 0 && r->v9_book_date == b->sdate &&
-                           minute - r->v9_book_min >= 15 && r->pair_pct < r->v9_peak * 0.5 &&
-                           b->book_valid && b->flat_valid &&
-                           ((r->v9_lead == 1 && b->book_score < 0.0 && b->flat_pos < 0 && b->flat_slope < 0) ||
-                            (r->v9_lead == -1 && b->book_score > 0.0 && b->flat_pos > 0 && b->flat_slope > 0))) {
-                    v9_reason = 19;
                 }
                 if (v9_reason != 0) {
-                    const int32_t qty = round_pct30(r->contracts);
+                    const int32_t qty = floor_pct30(r->contracts);
                     if (qty > 0) {
                         const char *name = v9_reason == 24 ? path_exit_name(r, "익절후장기압축30_삼선", "익절후장기압축30_압축", "익절후장기압축30")
+                            : v9_reason == 25 ? path_exit_name(r, "시간저수익15분30_삼선", "시간저수익15분30_압축", "시간저수익15분30")
                             : v9_reason == 22 ? path_exit_name(r, "손실회복재악화30_삼선", "손실회복재악화30_압축", "손실회복재악화30")
                             : v9_reason == 23 ? path_exit_name(r, "소폭수익손실전환30_삼선", "소폭수익손실전환30_압축", "소폭수익손실전환30")
                             : v9_reason == 20 ? path_exit_name(r, "무수익시간부분청산_삼선", "무수익시간부분청산_압축", "무수익시간부분청산")
-                            : v9_reason == 19 ? path_exit_name(r, "호가평탄반감30_삼선", "호가평탄반감30_압축", "호가평탄반감30")
                             : path_exit_name(r, "소폭수익보호부분청산_삼선", "소폭수익보호부분청산_압축", "소폭수익보호부분청산");
                         if (v9_reason == 24) {
                             r->v9_follow_done = 1;
-                        } else if (v9_reason == 19) {
-                            r->v9_book_done = 1;
-                            r->v9_time_done = 1;
-                            r->v9_full_cut = 1;
                         } else {
                             r->v9_early_done = 1;
                             r->v9_time_done = 1;
@@ -775,14 +961,6 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                         }
                         mark_order(r, TR_WPAIR_ORDER_EXIT_PART, qty, v9_reason, name);
                     }
-                } else if (!r->first_done && !rec_ok &&
-                           (r->rec_fire_bar < 0 || b->d2_day_index > r->rec_fire_bar) &&
-                           second_time_valid &&
-                           r->pair_pct >=
-                               cfg->take_pct * ((r->self_first < 3.0 || r->opp_first < 3.0) ? 1.5
-                                                                                           : 1.0)) {
-                    r->exit_req = 1;
-                    r->exit_reason = expiry ? 9 : 1;
                 }
             } else if (cfg->split_exit == 1 && r->first_done && !r->first_pending && expiry &&
                        r->self_resid_pct < 0.0) {
@@ -859,9 +1037,9 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
         }
         /* 60분 하락 저수익 또는 30분 이후 손실봉 70%의 즉시 부분청산. 이름은 같다. */
         if (!r->exit_req && r->order_kind == TR_WPAIR_ORDER_NONE && !r->v9_time_done && !r->first_pending && !r->low_done && r->model_valid && synced &&
-            r->entry_fut_bar >= 0 && r->entry_fut_date == b->sdate && d2_sync(b) &&
+            r->entry_fut_bar >= 0 && r->entry_fut_date == b->sdate && d2_sync(b) && (!v12 || v16_pre) &&
             ((r->entry_elapsed >= imax(0, cfg->low_wait_min) && r->low_drop_ok &&
-              r->pair_pct <= cfg->low_pct) ||
+              r->pair_pct <= cfg->low_pct && (!v12 || r->v9_saw_m10)) ||
              rec_ok)) {
             const double cut = dmin(100.0, dmax(0.0, cfg->low_cut_pct));
             r->low_done = 1;
@@ -910,16 +1088,28 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
         }
 
         /* 양매수.txt 976~989. 익절 1·9만 나누고 손절·시간·날짜는 잔량을 모두 낸다. */
-        if (r->exit_req && cfg->split_exit == 1 && (r->exit_reason == 1 || r->exit_reason == 9)) {
+        if (r->exit_req && cfg->split_exit == 1 && (r->exit_reason == 1 || r->exit_reason == 9) &&
+            (!v12 || r->contracts >= 2)) {
             r->first_done = 1;
             r->first_basis_pct = r->pair_pct;
             r->first_prev_qty = r->contracts;
-            if (r->first_prev_qty == int_portion((double)r->first_prev_qty / 2.0) * 2) {
+            if (v12) {
+                r->first_qty = int_portion((double)r->first_prev_qty * 0.5);
+            } else if (r->first_prev_qty == int_portion((double)r->first_prev_qty / 2.0) * 2) {
                 r->first_qty = int_portion((double)r->first_prev_qty * 0.5);
             } else {
                 r->first_qty = int_portion((double)r->first_prev_qty * 0.75);
             }
             r->first_reason = r->exit_reason;
+            if (v12) {
+                r->v16_sig_bar = b->d2_day_index;
+                v16_arm_guard(r, b, r->pair_pct,
+                              half_stop_width(r->pair_pct, b->bdate, cfg->expiry_override == 1));
+                if (r->v9_follow_min < 0) {
+                    r->v9_follow_min = minute_of(b->stime);
+                    r->v9_follow_date = b->sdate;
+                }
+            }
             r->first_pending = r->first_qty > 0;
             r->exit_req = 0;
             r->exit_reason = 0;
@@ -972,7 +1162,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 b->stime < cfg->flat_time && b->next_sdate == b->sdate &&
                 b->next_stime < cfg->flat_time && cfg->capital > 0.0 && cfg->take_pct > 0.0 &&
                 (v12 || cfg->stop_pct > 0.0) &&
-                (!v12 || (long_entry_px_ok(cfg, b) && !r->high_block && !r->range_block &&
+                (!v12 || (r->gap_entry && long_entry_px_ok(cfg, b) && !r->high_block && !r->range_block &&
                           !r->range_bar_block && !(morning && r->morn_hi_any)))) {
                 meet = ranges_meet(cfg, b);
             }
@@ -1102,6 +1292,10 @@ int tr_wpair_init(tr_wpair_t *st, int side, const tr_wpair_config_t *cfg) {
     st->now.v9_peak_min = -1;
     st->now.v9_entry_min = -1;
     st->now.v9_last_bar = -1;
+    st->now.v16_guard_min = -1;
+    st->now.v16_guard_seen = -1;
+    st->now.v16_single_bar = -1;
+    st->now.v16_sig_bar = -1;
     st->now.order_name = "";
     return 0;
 }

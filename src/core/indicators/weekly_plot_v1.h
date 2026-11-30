@@ -95,6 +95,14 @@ typedef struct {
     int64_t open_time;
     double self_open;
     double opp_open;
+    /* 양매수 최근 30분. 콜풋 15분 격차 150pp 미만일 때만 만남을 저장한다. */
+    double gap_c[30];
+    double gap_p[30];
+    int32_t gap_min[30];
+    int64_t gap_sdate;
+    int64_t gap_bdate;
+    int gap_n;
+    int gap_entry;
 } tr_wplot_t;
 
 typedef struct {
