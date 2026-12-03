@@ -95,13 +95,15 @@ typedef struct {
     int64_t open_time;
     double self_open;
     double opp_open;
-    /* 양매수 최근 30분. 콜풋 15분 격차 150pp 미만일 때만 만남을 저장한다. */
-    double gap_c[30];
-    double gap_p[30];
-    int32_t gap_min[30];
+    /* 양매수 최근 60개. 계산되는 15분 격차가 150pp 미만일 때만 만남을 저장한다. */
+    double gap_c[60];
+    double gap_p[60];
+    int32_t gap_c_min[60];
+    int32_t gap_p_min[60];
     int64_t gap_sdate;
     int64_t gap_bdate;
-    int gap_n;
+    int gap_nc;
+    int gap_np;
     int gap_entry;
 } tr_wplot_t;
 
@@ -117,6 +119,10 @@ int tr_wplot_init(tr_wplot_t *st, int side, const tr_wplot_config_t *cfg);
 
 /* 봉 사이에 cfg를 바꿔도 된다. 실패 시 -1. */
 int tr_wplot_eval(tr_wplot_t *st, const tr_wplot_bar_t *bar, tr_wplot_out_t *out);
+
+/* 체결 없는 분도 격차 시계에 넣는다. 가격 0은 그 다리를 건너뛴다. */
+void tr_wplot_note_px(tr_wplot_t *st, int64_t sdate, int64_t bdate, int64_t hhmmss,
+                      double self_px, double opp_px);
 
 /* 오래된 봉이 앞이다. 양매수는 시각이 맞는 선물 봉의 점수만 복사한다.
  * 점은 그린 봉만. cap을 넘으면 -1. 성공 시 0.

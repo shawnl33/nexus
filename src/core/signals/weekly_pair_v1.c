@@ -59,14 +59,86 @@ static void clear_order(tr_wpair_rt *r) {
     r->order_kind = TR_WPAIR_ORDER_NONE;
     r->order_qty = 0;
     r->order_reason = 0;
+    r->order_leg = 0;
     r->order_name = "";
+    r->order2_kind = TR_WPAIR_ORDER_NONE;
+    r->order2_qty = 0;
+    r->order2_reason = 0;
+    r->order2_leg = 0;
+    r->order2_name = "";
 }
 
 static void mark_order(tr_wpair_rt *r, int kind, int32_t qty, int reason, const char *name) {
     r->order_kind = kind;
     r->order_qty = qty;
     r->order_reason = reason;
+    r->order_leg = 0;
     r->order_name = name;
+    r->order2_kind = TR_WPAIR_ORDER_NONE;
+    r->order2_qty = 0;
+    r->order2_reason = 0;
+    r->order2_leg = 0;
+    r->order2_name = "";
+}
+
+static void mark_leg(tr_wpair_rt *r, int leg, int kind, int32_t qty, int reason, const char *name) {
+    r->order_kind = kind;
+    r->order_qty = qty;
+    r->order_reason = reason;
+    r->order_leg = leg;
+    r->order_name = name;
+    r->order2_kind = TR_WPAIR_ORDER_NONE;
+    r->order2_qty = 0;
+    r->order2_reason = 0;
+    r->order2_leg = 0;
+    r->order2_name = "";
+}
+
+static void mark_two(tr_wpair_rt *r, int kind, int32_t qty, int reason, const char *name,
+                     int kind2, int32_t qty2, int reason2, const char *name2) {
+    r->order_kind = kind;
+    r->order_qty = qty;
+    r->order_reason = reason;
+    r->order_leg = 1;
+    r->order_name = name;
+    r->order2_kind = kind2;
+    r->order2_qty = qty2;
+    r->order2_reason = reason2;
+    r->order2_leg = 2;
+    r->order2_name = name2;
+}
+
+static void take_leg_qty(int32_t *pos, int kind, int32_t qty) {
+    if (kind == TR_WPAIR_ORDER_ENTRY) {
+        *pos = qty;
+    } else if (kind == TR_WPAIR_ORDER_EXIT_ALL) {
+        *pos = 0;
+    } else if (kind == TR_WPAIR_ORDER_EXIT_PART) {
+        *pos -= qty;
+    }
+    if (*pos < 0) {
+        *pos = 0;
+    }
+}
+
+/* 잔량이 있는 다리를 모두 닫는다. 수량이 같으면 주문 하나다. */
+static void flatten_legs(tr_wpair_rt *r, int reason, const char *name) {
+    if (r->pos_self > 0 && r->pos_opp > 0 && r->pos_self == r->pos_opp) {
+        mark_order(r, TR_WPAIR_ORDER_EXIT_ALL, r->pos_self, reason, name);
+        return;
+    }
+    if (r->pos_self > 0 && r->pos_opp > 0) {
+        mark_two(r, TR_WPAIR_ORDER_EXIT_ALL, r->pos_self, reason, name,
+                 TR_WPAIR_ORDER_EXIT_ALL, r->pos_opp, reason, name);
+        return;
+    }
+    if (r->pos_self > 0) {
+        mark_leg(r, 1, TR_WPAIR_ORDER_EXIT_ALL, r->pos_self, reason, name);
+        return;
+    }
+    if (r->pos_opp > 0) {
+        mark_leg(r, 2, TR_WPAIR_ORDER_EXIT_ALL, r->pos_opp, reason, name);
+    }
 }
 
 static const char *path_exit_name(const tr_wpair_rt *r, const char *three, const char *squeeze,
@@ -108,6 +180,12 @@ static const char *exit_all_name(int reason, int v12) {
         return "합산30후10미만전량";
     case 27:
         return "일차후10분수익보호";
+    case 28:
+        return "일차후전체최소이익보호";
+    case 30:
+        return "전체10후최소3보호";
+    case 31:
+        return "주도잔량진입가보호";
     default:
         return "기타청산";
     }
@@ -164,20 +242,59 @@ static void reset_day(tr_wpair_rt *r) {
 }
 
 static void apply_fill(tr_wpair_rt *r, int side) {
-    if (r->order_kind == TR_WPAIR_ORDER_ENTRY) {
-        r->market_position = side;
-        r->contracts = r->order_qty;
-    } else if (r->order_kind == TR_WPAIR_ORDER_EXIT_PART) {
-        r->contracts -= r->order_qty;
-        if (r->contracts <= 0) {
+    if (r->order_kind == TR_WPAIR_ORDER_NONE && r->order2_kind == TR_WPAIR_ORDER_NONE) {
+        return;
+    }
+    if (r->order_leg == 0 && r->order2_kind == TR_WPAIR_ORDER_NONE) {
+        if (r->order_kind == TR_WPAIR_ORDER_ENTRY) {
+            r->market_position = side;
+            r->contracts = r->order_qty;
+            r->pos_self = r->order_qty;
+            r->pos_opp = r->order_qty;
+        } else if (r->order_kind == TR_WPAIR_ORDER_EXIT_PART) {
+            r->contracts -= r->order_qty;
+            if (r->contracts <= 0) {
+                r->contracts = 0;
+                r->market_position = 0;
+                r->entry_path = 0;
+            }
+            r->pos_self = r->contracts;
+            r->pos_opp = r->contracts;
+        } else if (r->order_kind == TR_WPAIR_ORDER_EXIT_ALL) {
             r->contracts = 0;
             r->market_position = 0;
             r->entry_path = 0;
+            r->pos_self = 0;
+            r->pos_opp = 0;
         }
-    } else if (r->order_kind == TR_WPAIR_ORDER_EXIT_ALL) {
+        clear_order(r);
+        return;
+    }
+    if (r->order_kind != TR_WPAIR_ORDER_NONE) {
+        if (r->order_leg == 1) {
+            take_leg_qty(&r->pos_self, r->order_kind, r->order_qty);
+        } else if (r->order_leg == 2) {
+            take_leg_qty(&r->pos_opp, r->order_kind, r->order_qty);
+        }
+    }
+    if (r->order2_kind != TR_WPAIR_ORDER_NONE) {
+        if (r->order2_leg == 1) {
+            take_leg_qty(&r->pos_self, r->order2_kind, r->order2_qty);
+        } else if (r->order2_leg == 2) {
+            take_leg_qty(&r->pos_opp, r->order2_kind, r->order2_qty);
+        }
+    }
+    if (r->order_kind == TR_WPAIR_ORDER_ENTRY || r->order2_kind == TR_WPAIR_ORDER_ENTRY) {
+        r->market_position = side;
+    }
+    if (r->pos_self <= 0 && r->pos_opp <= 0) {
+        r->pos_self = 0;
+        r->pos_opp = 0;
         r->contracts = 0;
         r->market_position = 0;
         r->entry_path = 0;
+    } else {
+        r->contracts = r->pos_self;
     }
     clear_order(r);
 }
@@ -495,55 +612,503 @@ static void v16_guard_see(tr_wpair_rt *r, const tr_wpair_bar_t *b) {
     r->v16_guard_line_prev = r->v16_guard_line;
 }
 
-/* 최근 30개 연속 1분봉. 15개 창의 콜풋 15분 변화율 격차가 150pp 미만일 때만 진입. */
+static void gap_store(double *px, int32_t *mins, int *n, int minute, double price) {
+    int i;
+    if (!(price > 0.0)) {
+        return;
+    }
+    if (*n > 0 && mins[0] == minute) {
+        px[0] = price;
+        return;
+    }
+    for (i = 59; i >= 1; i--) {
+        px[i] = px[i - 1];
+        mins[i] = mins[i - 1];
+    }
+    px[0] = price;
+    mins[0] = minute;
+    if (*n < 60) {
+        (*n)++;
+    }
+}
+
+static int gap_find(const double *px, const int32_t *mins, int n, int minute, double *out) {
+    int i;
+    for (i = 0; i < n; i++) {
+        if (mins[i] == minute && px[i] > 0.0) {
+            *out = px[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* 현재 봉이 양쪽 1분으로 맞을 때만 허용을 판단한다.
+ * t~t-14의 15분 수익률 차이 중 계산되는 값의 최대가 150 미만이면 진입한다.
+ * 가격이 없는 분은 건너뛰고, 표본이 없어도 그것만으로 막지 않는다. */
 static void gap_push(tr_wpair_rt *r, const tr_wpair_bar_t *b) {
     int minute = minute_of(b->stime);
-    int i;
     int aligned = b->compress == 2 && b->interval == 1 && b->d3_compress == 2 && b->d3_interval == 1 &&
                   b->d3_date == b->sdate && b->d3_time == b->stime && b->close > 0.0 && b->d3_close > 0.0;
-    r->gap_entry = 0;
-    if (!aligned) {
-        r->gap_n = 0;
-        return;
+    int k;
+    double worst = 0.0;
+    if (r->gap_nc > 0 && (b->sdate != r->gap_sdate || b->bdate != r->gap_bdate)) {
+        r->gap_nc = 0;
+        r->gap_np = 0;
     }
-    if (r->gap_n > 0 && (b->sdate != r->gap_sdate || b->bdate != r->gap_bdate || minute - r->gap_min[0] != 1)) {
-        r->gap_n = 0;
-    }
-    for (i = 29; i >= 1; i--) {
-        r->gap_c[i] = r->gap_c[i - 1];
-        r->gap_p[i] = r->gap_p[i - 1];
-        r->gap_min[i] = r->gap_min[i - 1];
-    }
-    r->gap_c[0] = b->close;
-    r->gap_p[0] = b->d3_close;
-    r->gap_min[0] = minute;
     r->gap_sdate = b->sdate;
     r->gap_bdate = b->bdate;
-    if (r->gap_n < 30) {
-        r->gap_n++;
+    if (b->compress == 2 && b->interval == 1) {
+        gap_store(r->gap_c, r->gap_c_min, &r->gap_nc, minute, b->close);
     }
-    if (r->gap_n < 30) {
+    if (b->d3_compress == 2 && b->d3_interval == 1 && b->d3_date == b->sdate && b->d3_close > 0.0) {
+        gap_store(r->gap_p, r->gap_p_min, &r->gap_np, minute_of(b->d3_time), b->d3_close);
+    }
+    r->gap_entry = 0;
+    if (!aligned) {
         return;
     }
+    for (k = 0; k < 15; k++) {
+        double self_now = 0.0;
+        double self_base = 0.0;
+        double opp_now = 0.0;
+        double opp_base = 0.0;
+        int target = minute - k;
+        int base = target - 15;
+        double self_ret;
+        double opp_ret;
+        double diff;
+        if (!gap_find(r->gap_c, r->gap_c_min, r->gap_nc, target, &self_now) ||
+            !gap_find(r->gap_c, r->gap_c_min, r->gap_nc, base, &self_base) ||
+            !gap_find(r->gap_p, r->gap_p_min, r->gap_np, target, &opp_now) ||
+            !gap_find(r->gap_p, r->gap_p_min, r->gap_np, base, &opp_base) ||
+            !(self_base > 0.0) || !(opp_base > 0.0)) {
+            continue;
+        }
+        self_ret = (self_now / self_base - 1.0) * 100.0;
+        opp_ret = (opp_now / opp_base - 1.0) * 100.0;
+        diff = self_ret - opp_ret;
+        if (diff < 0.0) {
+            diff = -diff;
+        }
+        if (diff > worst) {
+            worst = diff;
+        }
+    }
+    r->gap_entry = worst < 150.0;
+}
+
+void tr_wpair_note_px(tr_wpair_t *st, int64_t sdate, int64_t bdate, int64_t hhmmss,
+                      double self_px, double opp_px) {
+    tr_wpair_rt *r;
+    int minute;
+    if (st == 0) {
+        return;
+    }
+    r = &st->now;
+    minute = minute_of(hhmmss);
+    if ((r->gap_nc > 0 || r->gap_np > 0) && (sdate != r->gap_sdate || bdate != r->gap_bdate)) {
+        r->gap_nc = 0;
+        r->gap_np = 0;
+    }
+    r->gap_sdate = sdate;
+    r->gap_bdate = bdate;
+    if (self_px > 0.0) {
+        gap_store(r->gap_c, r->gap_c_min, &r->gap_nc, minute, self_px);
+    }
+    if (opp_px > 0.0) {
+        gap_store(r->gap_p, r->gap_p_min, &r->gap_np, minute, opp_px);
+    }
+}
+
+static void v20_reset(tr_wpair_rt *r) {
+    r->v20_realized_self = 0.0;
+    r->v20_realized_opp = 0.0;
+    r->v20_book = 0.0;
+    r->v20_realized_pct = 0.0;
+    r->v20_mtm_pct = 0.0;
+    r->v20_book_ok = 0;
+    r->v20_profit = 0;
+    r->v20_solo_on = 0;
+    r->v20_solo_high = 0.0;
+    r->v20_floor = 0.0;
+    r->v20_flat = 0;
+    r->v20_opp_wait = 0;
+    r->v20_pre_exit = 0;
+    r->v20_lead = 0;
+    r->v20_lead_part = 0;
+    r->v20_lead_peak = 0.0;
+    r->v20_trail_fire = 0;
+    r->v21_goal15 = 0;
+    r->v21_entry_sq = 0;
+    r->v21_entry_tight = 0;
+    r->v21_broke20 = 0;
+    r->v21_arm20 = 0;
+    r->v21_arm15 = 0;
+    r->v21_cross_done = 0;
+    r->v21_candidate = 0;
+    r->v21_blue_ok = 0;
+    r->v21_blue = 0.0;
+    r->v21_had = 0;
+    r->v21_guard_on = 0;
+    r->v21_guard = 0.0;
+    r->v21_trail_on = 0;
+    r->v21_trail = 0.0;
+    r->v21_ring_n = 0;
+    r->v20_asym = 0;
+    r->v20_self_loser = 0;
+    r->v20_opp_loser = 0;
+    r->v20_opp_cut = 0;
+    r->protect_line = 0.0;
+    r->protect_on = 0;
+}
+
+static double v20_min_floor(const tr_wpair_config_t *cfg) {
+    return dmax(0.1, cfg->book_floor);
+}
+
+static double v20_lead_floor(const tr_wpair_config_t *cfg) {
+    return dmax(0.0, cfg->lead_floor);
+}
+
+static int v21_dow_expiry(int64_t ymd) {
+    int dow;
+    if (ymd <= 0) {
+        return 0;
+    }
+    dow = yl_dow(ymd);
+    return dow == 1 || dow == 4;
+}
+
+/* 월·목은 차트 영업일 또는 반대 다리 영업일. 만기당일지정은 그 자체로 만기다. */
+static int v21_expiry_day(const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b) {
+    return cfg->expiry_override == 1 || v21_dow_expiry(b->bdate) || v21_dow_expiry(b->d3_bdate);
+}
+
+static int32_t v21_half(int32_t qty, int loser) {
+    if (qty <= 0) {
+        return 0;
+    }
+    if (loser) {
+        return int_portion(((double)qty + 1.0) * 0.5);
+    }
+    return int_portion((double)qty * 0.5);
+}
+
+static void v21_weights(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b,
+                        int *ok, double *call_w, double *put_w) {
+    int period = cfg->state_bars > 1 ? cfg->state_bars : 15;
+    double ignore = cfg->state_ignore < 0.0 ? -cfg->state_ignore : cfg->state_ignore;
+    int minute = minute_of(b->stime);
+    int synced = b->compress == 2 && b->interval == 1 && b->d3_compress == 2 && b->d3_interval == 1 &&
+                 b->d3_date == b->sdate && b->d3_time == b->stime && b->close > 0.0 && b->d3_close > 0.0;
+    int up = 0;
+    int down = 0;
+    int call_n = 0;
+    int put_n = 0;
+    int valid;
+    int i;
+    *ok = 0;
+    *call_w = 0.0;
+    *put_w = 0.0;
+    if (period > 63) {
+        period = 63;
+    }
+    if (!synced || b->sdate != r->v21_ring_date) {
+        r->v21_ring_n = 0;
+        r->v21_ring_date = b->sdate;
+    }
+    if (!synced) {
+        return;
+    }
+    if (r->v21_ring_n > 0 && minute != r->v21_ring_min[r->v21_ring_n - 1] + 1) {
+        r->v21_ring_n = 0;
+    }
+    if (r->v21_ring_n == 64) {
+        memmove(r->v21_ring_min, r->v21_ring_min + 1, 63 * sizeof(r->v21_ring_min[0]));
+        memmove(r->v21_ring_c, r->v21_ring_c + 1, 63 * sizeof(r->v21_ring_c[0]));
+        memmove(r->v21_ring_p, r->v21_ring_p + 1, 63 * sizeof(r->v21_ring_p[0]));
+        r->v21_ring_n = 63;
+    }
+    r->v21_ring_min[r->v21_ring_n] = minute;
+    r->v21_ring_c[r->v21_ring_n] = b->close;
+    r->v21_ring_p[r->v21_ring_n] = b->d3_close;
+    r->v21_ring_n++;
+    if (r->v21_ring_n < period + 1) {
+        return;
+    }
+    for (i = 0; i < period; i++) {
+        int newer = r->v21_ring_n - 1 - i;
+        double call_chg = (r->v21_ring_c[newer] / r->v21_ring_c[newer - 1] - 1.0) * 100.0;
+        double put_chg = (r->v21_ring_p[newer] / r->v21_ring_p[newer - 1] - 1.0) * 100.0;
+        if (call_chg > ignore && put_chg > ignore) {
+            up++;
+        } else if (call_chg < -ignore && put_chg < -ignore) {
+            down++;
+        } else if (call_chg > ignore && put_chg < -ignore) {
+            call_n++;
+        } else if (call_chg < -ignore && put_chg > ignore) {
+            put_n++;
+        }
+    }
+    valid = up + down + call_n + put_n;
+    if (valid <= 0) {
+        return;
+    }
+    *ok = 1;
+    *call_w = (double)call_n / (double)valid * 100.0;
+    *put_w = (double)put_n / (double)valid * 100.0;
+}
+
+static void v21_watch_compress(tr_wpair_rt *r, const tr_wpair_bar_t *b, int since_entry) {
+    if (r->v21_goal15 || r->first_done || r->first_pending || r->v16_single) {
+        return;
+    }
+    if (!d2_sync(b) || b->sq_ready != 1) {
+        return;
+    }
+    if (!r->v21_entry_sq && since_entry == 0) {
+        r->v21_entry_sq = 1;
+        r->v21_entry_tight = b->sq_ratio >= 0.0 && b->sq_ratio < 50.0;
+    }
+    if (r->v21_entry_tight && since_entry >= 0 && since_entry < 30 && b->sq_ratio >= 50.0) {
+        r->v21_goal15 = 1;
+    }
+}
+
+static int v21_first_hit(const tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b,
+                         int second_time_valid, int since_entry) {
+    const double goal = r->v21_goal15 ? 15.0 : 10.0;
+    const int slow7 = !r->v21_goal15 && cfg->split_exit == 1 && since_entry >= 30 && b->sq_ready == 1 &&
+                      b->sq_ratio < 50.0 && r->pair_pct >= 7.0;
+    return second_time_valid && (r->pair_pct >= goal || slow7);
+}
+
+/* 1차 이후 장부, 주도 종목, +3% 보호선, 파란합산 40% 추적을 갱신한다. 주문은 내지 않는다. */
+static void v20_prepare(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b, int post_first) {
+    const int minute = minute_of(b->stime);
+    const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0 ? minute - r->v9_entry_min : -1;
+    double principal;
+    double mtm;
+    double realized;
+    double self_ret = 0.0;
+    double opp_ret = 0.0;
+    int self_ok;
+    int opp_ok;
+    r->v20_book_ok = 0;
+    r->v20_flat = 0;
+    r->v20_trail_fire = 0;
+    r->v20_asym = 0;
+    r->v20_self_loser = 0;
+    r->v20_opp_loser = 0;
+    r->protect_on = 0;
+    self_ok = r->self_entry > 0.0 && b->close > 0.0;
+    opp_ok = r->opp_entry > 0.0 && b->d3_close > 0.0 && b->d3_date == b->sdate && b->d3_time == b->stime;
+    if (self_ok) {
+        self_ret = (b->close / r->self_entry - 1.0) * 100.0;
+    }
+    if (opp_ok) {
+        opp_ret = (b->d3_close / r->opp_entry - 1.0) * 100.0;
+    }
+    principal = r->self_entry * (double)r->self_qty + r->opp_entry * (double)r->opp_qty;
+    if (r->model_valid && principal > 0.0 && self_ok && opp_ok && (r->pos_self + r->pos_opp) > 0) {
+        mtm = (b->close - r->self_entry) * (double)r->pos_self +
+              (b->d3_close - r->opp_entry) * (double)r->pos_opp;
+        realized = r->v20_realized_self + r->v20_realized_opp;
+        r->v20_book = (realized + mtm) / principal * 100.0;
+        r->v20_realized_pct = realized / principal * 100.0;
+        r->v20_mtm_pct = mtm / principal * 100.0;
+        r->v20_book_ok = 1;
+    }
+    if (r->v20_book_ok && r->v20_book >= 10.0) {
+        r->v20_profit = 1;
+    }
+    if (post_first && !r->v20_pre_exit && r->v20_lead == 0 && self_ok && opp_ok && r->v20_book_ok) {
+        const double equal = (self_ret + opp_ret) / 2.0;
+        if (equal >= 20.0) {
+            if (self_ret > opp_ret && self_ret > 0.0 && r->pos_self > 0) {
+                r->v20_lead = 1;
+                r->v20_lead_peak = self_ret;
+            } else if (opp_ret > self_ret && opp_ret > 0.0 && r->pos_opp > 0) {
+                r->v20_lead = 2;
+                r->v20_lead_peak = opp_ret;
+            }
+        }
+    }
+    if (r->v20_lead == 1 && self_ok) {
+        r->v20_lead_peak = dmax(r->v20_lead_peak, self_ret);
+    }
+    if (r->v20_lead == 2 && opp_ok) {
+        r->v20_lead_peak = dmax(r->v20_lead_peak, opp_ret);
+    }
+    r->v20_opp_wait = post_first &&
+                      ((r->v20_lead == 1 && r->pos_self == 0 && r->pos_opp > 0) ||
+                       (r->v20_lead == 2 && r->pos_opp == 0 && r->pos_self > 0));
+    if (r->v20_book_ok && (r->pos_self + r->pos_opp) > 0) {
+        if (r->v20_opp_wait) {
+            r->v20_floor = v20_min_floor(cfg);
+            r->v20_flat = r->v20_book <= r->v20_floor;
+        } else if (r->v20_profit) {
+            r->v20_floor = dmax(r->v20_floor, 3.0);
+            if ((r->pos_self > 0 && r->pos_opp == 0) || (r->pos_opp > 0 && r->pos_self == 0)) {
+                if (!r->v20_solo_on) {
+                    r->v20_solo_high = r->v20_book;
+                    r->v20_solo_on = 1;
+                } else {
+                    r->v20_solo_high = dmax(r->v20_solo_high, r->v20_book);
+                }
+                r->v20_floor = dmax(r->v20_floor, r->v20_solo_high - 3.0);
+            }
+            r->v20_flat = r->v20_book <= r->v20_floor;
+        }
+        r->protect_line = r->v20_floor;
+        r->protect_on = r->v20_profit || r->v20_opp_wait;
+    }
+    if (!post_first) {
+        r->v18_trail_high = 0.0;
+        r->v18_trail_line = 0.0;
+    } else if (self_ok && opp_ok && (r->pos_self + r->pos_opp) > 0) {
+        const double interval = dmax(0.01, cfg->trail_interval);
+        const double blue = (self_ret + opp_ret) / 2.0;
+        r->v18_trail_high = dmax(r->v18_trail_high, blue);
+        if (r->v18_trail_high >= 40.0) {
+            r->v18_trail_line = dmax(r->v18_trail_line,
+                                     40.0 + int_portion(dmax(0.0, r->v18_trail_high - 40.0) / interval) * interval -
+                                         interval);
+            r->v20_trail_fire = blue <= r->v18_trail_line;
+            r->v21_trail_on = 1;
+            r->v21_trail = r->v18_trail_line;
+        }
+    }
     {
-        double worst = 0.0;
-        for (i = 0; i < 30; i++) {
-            if (r->gap_min[0] - r->gap_min[i] != i || !(r->gap_c[i] > 0.0) || !(r->gap_p[i] > 0.0)) {
-                return;
+        const int prev_ok = r->v21_blue_ok;
+        const double prev_blue = r->v21_blue;
+        int weight_ok = 0;
+        double call_w = 0.0;
+        double put_w = 0.0;
+        double line = 0.0;
+        r->v21_candidate = 0;
+        r->v21_guard_on = 0;
+        v21_weights(r, cfg, b, &weight_ok, &call_w, &put_w);
+        if (self_ok && opp_ok && (r->pos_self + r->pos_opp) > 0) {
+            r->v21_had = 1;
+            r->v21_blue = (self_ret + opp_ret) / 2.0;
+            r->v21_blue_ok = 1;
+            if (!r->v21_broke20 && r->v21_blue > 20.0) {
+                r->v21_broke20 = 1;
+                r->v21_arm20 = since_entry >= 60;
             }
+            if (r->v21_broke20) {
+                r->v21_arm15 = 0;
+            } else if (since_entry >= 90 && r->v21_blue > 15.0) {
+                r->v21_arm15 = 1;
+            }
+            if (r->v21_arm20) {
+                line = 20.0;
+            } else if (r->v21_arm15) {
+                line = 15.0;
+            }
+            if (r->v21_broke20) {
+                r->v21_guard_on = 1;
+                r->v21_guard = 3.0;
+            }
+            if (!r->v21_cross_done && line > 0.0 && prev_ok && prev_blue >= line && r->v21_blue < line &&
+                weight_ok && call_w <= 50.0 && put_w <= 50.0) {
+                r->v21_candidate = 1;
+            }
+        } else {
+            r->v21_blue_ok = 0;
         }
-        for (i = 0; i < 15; i++) {
-            double self_ret = (r->gap_c[i] / r->gap_c[i + 15] - 1.0) * 100.0;
-            double opp_ret = (r->gap_p[i] / r->gap_p[i + 15] - 1.0) * 100.0;
-            double diff = self_ret - opp_ret;
-            if (diff < 0.0) {
-                diff = -diff;
-            }
-            if (diff > worst) {
-                worst = diff;
-            }
+    }
+    if (!post_first && !r->first_done && !r->first_pending && r->v20_book_ok && since_entry >= 0 && since_entry < 30 &&
+        r->pos_self >= 2 && r->pos_opp >= 2 && r->pos_self == r->self_qty && r->pos_opp == r->opp_qty &&
+        !r->v9_full_cut && r->v20_book >= 20.0 && self_ok && opp_ok &&
+        ((b->close > r->self_entry && b->d3_close < r->opp_entry) ||
+         (b->close < r->self_entry && b->d3_close > r->opp_entry))) {
+        r->v20_asym = 1;
+        r->v20_self_loser = b->close < r->self_entry;
+        r->v20_opp_loser = b->d3_close < r->opp_entry;
+    }
+}
+
+static void v20_lead_order(tr_wpair_rt *r, const tr_wpair_config_t *cfg, int leg, double ret, int32_t qty) {
+    const double line = r->v20_lead_peak * 0.5;
+    const char *part = path_exit_name(r, "주도상승반납30_삼선", "주도상승반납30_압축", "주도상승반납30");
+    if (ret <= v20_lead_floor(cfg)) {
+        mark_leg(r, leg, TR_WPAIR_ORDER_EXIT_ALL, qty, 31, "주도잔량진입가보호");
+        return;
+    }
+    if (!r->v21_candidate && !r->v20_lead_part && ret <= line && qty >= 2) {
+        const int32_t cut = floor_pct30(qty);
+        if (cut > 0) {
+            mark_leg(r, leg, TR_WPAIR_ORDER_EXIT_PART, cut, 32, part);
+            r->v20_lead_part = 1;
         }
-        r->gap_entry = worst < 150.0;
+    }
+}
+
+static void v20_finish(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b) {
+    const int full_both = r->order_kind == TR_WPAIR_ORDER_EXIT_ALL && r->order_leg == 0 &&
+                          r->order2_kind == TR_WPAIR_ORDER_NONE;
+    if (r->v20_flat && r->order_kind != TR_WPAIR_ORDER_ENTRY && !full_both &&
+        (r->pos_self + r->pos_opp) > 0) {
+        flatten_legs(r, 30, "전체10후최소3보호");
+    }
+    if (r->v21_broke20 && r->v21_blue_ok && r->v21_blue <= 3.0 && r->order_kind != TR_WPAIR_ORDER_ENTRY &&
+        (r->pos_self + r->pos_opp) > 0) {
+        flatten_legs(r, 34, "합산20후3전량보호");
+    }
+    if (r->v21_candidate) {
+        const int expiry = v21_expiry_day(cfg, b);
+        int32_t call_cut = expiry ? v21_half(r->pos_self, 0) : r->pos_self;
+        int32_t put_cut = expiry ? v21_half(r->pos_opp, 0) : r->pos_opp;
+        if (expiry && r->entry_path != 1 && r->entry_path != 2) {
+            call_cut = 0;
+            put_cut = 0;
+        }
+        /* 팔 수량이 0이면 후보를 지운다. 주도 30%는 남고, 완료도 기록하지 않는다. */
+        if (call_cut + put_cut <= 0) {
+            r->v21_candidate = 0;
+        }
+    }
+    if (r->order_kind == TR_WPAIR_ORDER_NONE && r->order2_kind == TR_WPAIR_ORDER_NONE) {
+        if (r->v20_lead == 1 && r->self_entry > 0.0 && b->close > 0.0 && r->pos_self > 0) {
+            v20_lead_order(r, cfg, 1, (b->close / r->self_entry - 1.0) * 100.0, r->pos_self);
+        } else if (r->v20_lead == 2 && r->opp_entry > 0.0 && b->d3_close > 0.0 &&
+                   b->d3_date == b->sdate && b->d3_time == b->stime && r->pos_opp > 0) {
+            v20_lead_order(r, cfg, 2, (b->d3_close / r->opp_entry - 1.0) * 100.0, r->pos_opp);
+        }
+    }
+    if (r->v21_candidate && !r->v21_cross_done && r->order_kind != TR_WPAIR_ORDER_ENTRY) {
+        const int expiry = v21_expiry_day(cfg, b);
+        if (!expiry) {
+            const int both = r->order_leg == 0 && r->pos_self == r->pos_opp && r->order_qty >= r->pos_self;
+            const int call_only = r->order_leg == 1 && r->pos_opp == 0 && r->order_qty >= r->pos_self;
+            const int put_only = r->order_leg == 2 && r->pos_self == 0 && r->order_qty >= r->pos_opp;
+            const int split = r->order_leg == 1 && r->order2_kind == TR_WPAIR_ORDER_EXIT_ALL &&
+                              r->order_qty >= r->pos_self && r->order2_qty >= r->pos_opp;
+            if (!(r->order_kind == TR_WPAIR_ORDER_EXIT_ALL && (both || call_only || put_only || split))) {
+                flatten_legs(r, 33, "비만기합산전량");
+            }
+            r->v21_cross_done = 1;
+        } else if (r->order_kind == TR_WPAIR_ORDER_NONE && r->order2_kind == TR_WPAIR_ORDER_NONE &&
+                   (r->entry_path == 1 || r->entry_path == 2)) {
+            const int32_t call_cut = v21_half(r->pos_self, 0);
+            const int32_t put_cut = v21_half(r->pos_opp, 0);
+            const char *name = path_exit_name(r, "만기합산절반_삼선", "만기합산절반_압축", "만기합산절반");
+            if (call_cut > 0 && put_cut > 0) {
+                mark_two(r, TR_WPAIR_ORDER_EXIT_PART, call_cut, 35, name,
+                         TR_WPAIR_ORDER_EXIT_PART, put_cut, 35, name);
+            } else if (call_cut > 0) {
+                mark_leg(r, 1, TR_WPAIR_ORDER_EXIT_PART, call_cut, 35, name);
+            } else if (put_cut > 0) {
+                mark_leg(r, 2, TR_WPAIR_ORDER_EXIT_PART, put_cut, 35, name);
+            }
+            r->v21_cross_done = 1;
+        }
+    }
+    if (r->order_kind != TR_WPAIR_ORDER_NONE && r->order_kind != TR_WPAIR_ORDER_ENTRY && !r->first_done) {
+        r->v20_pre_exit = 1;
     }
 }
 
@@ -628,6 +1193,9 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
         r->three40_hit = 0;
         if (v12) {
             v9_reset(r, r->contracts, minute_of(b->stime), b->sdate);
+            v20_reset(r);
+            r->prev_pos_self = r->pos_self;
+            r->prev_pos_opp = r->pos_opp;
         }
         r->entry_pending = 0;
         r->rec_bar = -1;
@@ -678,6 +1246,16 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
         r->book_total = r->book_realized + r->book_unreal;
         r->book_total_pct = r->book_total / r->book_principal * 100.0;
     }
+    if (v12 && r->model_valid && r->self_entry > 0.0 && r->opp_entry > 0.0) {
+        const int32_t dropped_self = r->prev_pos_self - r->pos_self;
+        const int32_t dropped_opp = r->prev_pos_opp - r->pos_opp;
+        if (dropped_self > 0 && b->open > 0.0) {
+            r->v20_realized_self += (b->open - r->self_entry) * (double)dropped_self;
+        }
+        if (dropped_opp > 0 && b->d3_open > 0.0) {
+            r->v20_realized_opp += (b->d3_open - r->opp_entry) * (double)dropped_opp;
+        }
+    }
 
     /* 양매수.txt 813~822. 당일사용은 청산 뒤에도 남는다. */
     if (r->holding && r->market_position == 0) {
@@ -726,6 +1304,11 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
         int rec_ok = 0;
         int v16_pre = 1;
         /* 양매수.txt 864~871. 시간 청산은 모델이 없어도 실행되고 사유 4를 덮어쓴다. */
+        if (v12) {
+            r->v20_flat = 0;
+            r->v20_trail_fire = 0;
+            r->v21_candidate = 0;
+        }
         if (b->stime >= cfg->flat_time ||
             (b->next_sdate == b->sdate && b->next_stime >= cfg->flat_time) ||
             b->next_sdate != b->sdate) {
@@ -778,15 +1361,20 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                          r->contracts >= 2 && cfg->low_cut_pct > 0.0;
             }
             r->self_resid_pct = sgn * (self_px - r->self_entry) / r->self_entry * 100.0;
+            if (v12) {
+                const int minute_now = minute_of(b->stime);
+                const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0
+                                             ? minute_now - r->v9_entry_min
+                                             : -1;
+                v21_watch_compress(r, b, since_entry);
+            }
             if (v12 && cfg->split_exit == 1 && r->contracts == 1 && !r->first_done &&
                 !r->first_pending && !r->v16_single && second_time_valid) {
                 const int minute_now = minute_of(b->stime);
                 const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0
                                              ? minute_now - r->v9_entry_min
                                              : -1;
-                const int one_target = r->pair_pct >= 10.0 ||
-                                       (since_entry >= 30 && b->sq_ready == 1 && b->sq_ratio < 50.0 &&
-                                        r->pair_pct >= 7.0);
+                const int one_target = v21_first_hit(r, cfg, b, second_time_valid, since_entry);
                 if (one_target) {
                     r->v16_single = 1;
                     r->v16_single_bar = b->d2_day_index;
@@ -796,8 +1384,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                     r->low_pending = 0;
                 }
             }
-            if (v12 && cfg->split_exit == 1 &&
-                ((r->first_done && !r->first_pending) || r->v16_single)) {
+            if (v12 && cfg->split_exit == 1 && r->v16_single) {
                 const double interval = dmax(0.01, cfg->trail_interval);
                 if (!r->trail_active && second_time_valid &&
                     r->pair_pct >= cfg->take_pct * 4.0) {
@@ -847,25 +1434,34 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0
                                              ? minute_now - r->v9_entry_min
                                              : -1;
-                const int v16_target = second_time_valid &&
-                                       (r->pair_pct >= 10.0 ||
-                                        (cfg->split_exit == 1 && since_entry >= 30 && b->sq_ready == 1 &&
-                                         b->sq_ratio < 50.0 && r->pair_pct >= 7.0));
+                const int v16_target = v21_first_hit(r, cfg, b, second_time_valid, since_entry);
                 v16_pre = !r->first_done && !r->first_pending && !r->v16_single && !v16_target;
             }
-            if (v12 && r->v16_saw30 && r->pair_pct < 10.0 && r->contracts > 0) {
+            const int post_first = v12 && r->first_done && !r->first_pending;
+            if (v12) {
+                v20_prepare(r, cfg, b, post_first);
+            }
+            if (v12 && !post_first && r->v16_saw30 && r->pair_pct < 10.0 && r->contracts > 0) {
                 r->exit_req = 1;
                 r->exit_reason = 26;
-            } else if (v12 && r->v16_stop_run >= 2) {
+            } else if (v12 && !post_first && r->v16_stop_run >= 2) {
                 r->exit_req = 1;
                 r->exit_reason = 2;
             } else if (!v12 && cfg->stop_pct > 0.0 && r->pair_pct <= -cfg->stop_pct) {
                 r->exit_req = 1;
                 r->exit_reason = 2;
             }
+            if (!r->exit_req && post_first && r->v20_book_ok && (r->pos_self + r->pos_opp) > 0 &&
+                r->v20_book <= v20_min_floor(cfg)) {
+                r->exit_req = 1;
+                r->exit_reason = 28;
+            } else if (!r->exit_req && post_first && r->v20_trail_fire) {
+                r->exit_req = 1;
+                r->exit_reason = 14;
+            }
             if (r->exit_req) {
-                /* 전량 보호가 먼저다. 아래 사슬은 그 경우가 아닐 때만 탄다. */
-            } else if (v12) {
+                /* 시간·날짜·1차 후 +1%·30% 추적이 먼저다. 아래 사슬은 1차 전에만 탄다. */
+            } else if (v12 && !post_first) {
                 const int minute = minute_of(b->stime);
                 const int sq60 = b->sq_ready == 1 && b->sq_ratio < 60.0;
                 const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0
@@ -873,10 +1469,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                                              : -1;
                 const int elapsed30 = since_entry >= 30;
                 const int hist5 = r->v9_hist_n >= 5 && minute - r->v9_m[5] == 5;
-                const int v16_target = second_time_valid &&
-                                       (r->pair_pct >= 10.0 ||
-                                        (cfg->split_exit == 1 && since_entry >= 30 && b->sq_ready == 1 &&
-                                         b->sq_ratio < 50.0 && r->pair_pct >= 7.0));
+                const int v16_target = v21_first_hit(r, cfg, b, second_time_valid, since_entry);
                 const int decline = r->v9_hist_n >= 3 && minute - r->v9_m[1] == 1 &&
                                     r->v9_m[1] - r->v9_m[2] == 1 && r->v9_m[2] - r->v9_m[3] == 1 &&
                                     r->v9_p[3] > r->v9_p[2] && r->v9_p[2] > r->v9_p[1] &&
@@ -962,28 +1555,28 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                         mark_order(r, TR_WPAIR_ORDER_EXIT_PART, qty, v9_reason, name);
                     }
                 }
-            } else if (cfg->split_exit == 1 && r->first_done && !r->first_pending && expiry &&
+            } else if (!v12 && cfg->split_exit == 1 && r->first_done && !r->first_pending && expiry &&
                        r->self_resid_pct < 0.0) {
                 r->exit_req = 1;
                 r->exit_reason = 12;
-            } else if (cfg->split_exit == 1 && r->first_done && !r->first_pending && expiry &&
+            } else if (!v12 && cfg->split_exit == 1 && r->first_done && !r->first_pending && expiry &&
                        r->first_fut_bar >= 0 && r->first_fut_date == b->sdate &&
                        r->resid_elapsed >= imax(0, cfg->resid_wait_min) && r->ratio_dipped &&
                        ratio_ok && b->price_ratio == 100.0 && cfg->expiry_resid_pct > 0.0 &&
                        r->self_resid_pct >= cfg->expiry_resid_pct) {
                 r->exit_req = 1;
                 r->exit_reason = 11;
-            } else if (cfg->split_exit == 1 && r->first_done && !r->first_pending &&
+            } else if (!v12 && cfg->split_exit == 1 && r->first_done && !r->first_pending &&
                        ((!expiry && r->pair_pct < cfg->take_pct) ||
                         (expiry && r->self_resid_pct < cfg->take_pct && three_ok && ratio_ok &&
                          b->price_ratio >= 100.0))) {
                 r->exit_req = 1;
                 r->exit_reason = 10;
-            } else if (!r->low_pending && !r->first_done && expiry &&
+            } else if (!v12 && !r->low_pending && !r->first_done && expiry &&
                        r->pair_pct > cfg->take_pct * 1.5 && ratio_ok && b->price_ratio == 100.0) {
                 r->exit_req = 1;
                 r->exit_reason = 9;
-            } else if (!r->low_pending && !r->first_done && !expiry &&
+            } else if (!v12 && !r->low_pending && !r->first_done && !expiry &&
                        r->pair_pct >= cfg->take_pct) {
                 r->exit_req = 1;
                 r->exit_reason = 1;
@@ -1094,7 +1687,13 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
             r->first_basis_pct = r->pair_pct;
             r->first_prev_qty = r->contracts;
             if (v12) {
-                r->first_qty = int_portion((double)r->first_prev_qty * 0.5);
+                const int self_loser = r->self_entry > 0.0 && b->close < r->self_entry;
+                const int opp_loser = r->opp_entry > 0.0 && b->d3_close < r->opp_entry;
+                r->first_qty = r->pos_self >= 2 ? v21_half(r->pos_self, self_loser) : 0;
+                r->v20_opp_cut = r->pos_opp >= 2 ? v21_half(r->pos_opp, opp_loser) : 0;
+                if (r->v20_opp_cut == r->first_qty) {
+                    r->v20_opp_cut = 0;
+                }
             } else if (r->first_prev_qty == int_portion((double)r->first_prev_qty / 2.0) * 2) {
                 r->first_qty = int_portion((double)r->first_prev_qty * 0.5);
             } else {
@@ -1110,7 +1709,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                     r->v9_follow_date = b->sdate;
                 }
             }
-            r->first_pending = r->first_qty > 0;
+            r->first_pending = r->first_qty > 0 || r->v20_opp_cut > 0;
             r->exit_req = 0;
             r->exit_reason = 0;
         }
@@ -1118,14 +1717,28 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
             r->first_pending = 0;
         }
         if (r->first_pending && !r->exit_req) {
-            mark_order(r, TR_WPAIR_ORDER_EXIT_PART, r->first_qty, r->first_reason,
-                       r->first_reason == 9
-                           ? path_exit_name(r, "만기익절1차_삼선", "만기익절1차_압축", "만기익절1차")
-                           : path_exit_name(r, "합산익절1차_삼선", "합산익절1차_압축", "합산익절1차"));
+            const char *name = r->first_reason == 9
+                                   ? path_exit_name(r, "만기익절1차_삼선", "만기익절1차_압축", "만기익절1차")
+                                   : path_exit_name(r, "합산익절1차_삼선", "합산익절1차_압축", "합산익절1차");
+            if (v12 && r->first_qty > 0 && r->v20_opp_cut > 0) {
+                mark_two(r, TR_WPAIR_ORDER_EXIT_PART, r->first_qty, r->first_reason, name,
+                         TR_WPAIR_ORDER_EXIT_PART, r->v20_opp_cut, r->first_reason, name);
+            } else if (v12 && r->first_qty == 0 && r->v20_opp_cut > 0) {
+                mark_leg(r, 2, TR_WPAIR_ORDER_EXIT_PART, r->v20_opp_cut, r->first_reason, name);
+            } else {
+                mark_order(r, TR_WPAIR_ORDER_EXIT_PART, r->first_qty, r->first_reason, name);
+            }
         }
         if (r->exit_req) {
-            mark_order(r, TR_WPAIR_ORDER_EXIT_ALL, r->contracts, r->exit_reason,
-                       exit_all_name(r->exit_reason, v12));
+            if (v12) {
+                flatten_legs(r, r->exit_reason, exit_all_name(r->exit_reason, v12));
+            } else {
+                mark_order(r, TR_WPAIR_ORDER_EXIT_ALL, r->contracts, r->exit_reason,
+                           exit_all_name(r->exit_reason, v12));
+            }
+        }
+        if (v12) {
+            v20_finish(r, cfg, b);
         }
     }
 
@@ -1189,15 +1802,23 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
             r->self_qty = int_portion((cfg->capital / 2.0) / (b->close * k_mult));
             r->opp_qty = int_portion((cfg->capital / 2.0) / (b->d3_close * k_mult));
             if (r->self_qty >= 1 && r->opp_qty >= 1) {
+                const char *name;
                 r->signal_bar = b->index;
                 r->signal_date = b->bdate;
                 r->entry_pending = 1;
                 r->entry_path = side > 0 && v12 ? entry_path : 0;
-                mark_order(r, TR_WPAIR_ORDER_ENTRY, r->self_qty, 0,
-                           r->entry_path == 2 ? "압축진입" : r->entry_path == 1 ? "삼선진입" : side > 0 ? "페어진입" : "양매도진입");
+                name = r->entry_path == 2 ? "압축진입" : r->entry_path == 1 ? "삼선진입" : side > 0 ? "페어진입" : "양매도진입";
+                if (v12 && r->self_qty != r->opp_qty) {
+                    mark_two(r, TR_WPAIR_ORDER_ENTRY, r->self_qty, 0, name,
+                             TR_WPAIR_ORDER_ENTRY, r->opp_qty, 0, name);
+                } else {
+                    mark_order(r, TR_WPAIR_ORDER_ENTRY, r->self_qty, 0, name);
+                }
             }
         }
     }
+    r->prev_pos_self = r->pos_self;
+    r->prev_pos_opp = r->pos_opp;
 }
 
 static void fill_out(const tr_wpair_t *st, tr_wpair_out_t *out) {
@@ -1207,7 +1828,23 @@ static void fill_out(const tr_wpair_t *st, tr_wpair_out_t *out) {
     out->order_kind = r->order_kind;
     out->order_qty = r->order_qty;
     out->order_reason = r->order_reason;
+    out->order_leg = r->order_leg;
     out->order_name = r->order_name != 0 ? r->order_name : "";
+    out->order2_kind = r->order2_kind;
+    out->order2_qty = r->order2_qty;
+    out->order2_reason = r->order2_reason;
+    out->order2_leg = r->order2_leg;
+    out->order2_name = r->order2_name != 0 ? r->order2_name : "";
+    out->v20_book = r->v20_book;
+    out->v20_realized_pct = r->v20_realized_pct;
+    out->v20_mtm_pct = r->v20_mtm_pct;
+    out->protect_line = r->protect_line;
+    out->protect_on = r->protect_on;
+    out->v21_guard = r->v21_guard;
+    out->v21_guard_on = r->v21_guard_on;
+    out->v21_trail = r->v21_trail;
+    out->v21_trail_on = r->v21_trail_on;
+    out->v21_flat_show = r->v21_had && r->market_position == 0 && r->pos_self == 0 && r->pos_opp == 0;
     out->entry_pending = r->entry_pending;
     out->exit_req = r->exit_req;
     out->exit_reason = r->exit_reason;
@@ -1271,6 +1908,11 @@ void tr_wpair_default_config(tr_wpair_config_t *cfg) {
     cfg->expiry_override = 0;
     cfg->early_second_min = 30;
     cfg->trail_interval = 10.0;
+    cfg->book_floor = 1.0;
+    cfg->trail_wait_min = 15;
+    cfg->lead_floor = 1.0;
+    cfg->state_bars = 15;
+    cfg->state_ignore = 0.0;
 }
 
 int tr_wpair_init(tr_wpair_t *st, int side, const tr_wpair_config_t *cfg) {
@@ -1297,6 +1939,8 @@ int tr_wpair_init(tr_wpair_t *st, int side, const tr_wpair_config_t *cfg) {
     st->now.v16_single_bar = -1;
     st->now.v16_sig_bar = -1;
     st->now.order_name = "";
+    st->now.order2_name = "";
+    st->now.v9_follow_min = -1;
     return 0;
 }
 
@@ -1491,6 +2135,7 @@ static int replay_body(tr_wpair_t *st, const tr_wpair_pxbar_t *self, size_t nsel
         if (oi >= 0) {
             const tr_wpair_pxbar_t *o = &opp[oi];
             bar.d3_date = o->ymd;
+            bar.d3_bdate = o->ymd;
             bar.d3_time = o->hhmmss;
             bar.d3_compress = 2;
             bar.d3_interval = 1;
@@ -1543,7 +2188,8 @@ static int replay_body(tr_wpair_t *st, const tr_wpair_pxbar_t *self, size_t nsel
             free(sq);
             return -1;
         }
-        if (book != 0 && out.order_kind != TR_WPAIR_ORDER_NONE) {
+        if (book != 0 && out.order_kind != TR_WPAIR_ORDER_NONE &&
+            (out.order_leg == 0 || out.order_leg == 1)) {
             tr_yl_order_t yo;
             memset(&yo, 0, sizeof(yo));
             yo.name = out.order_name != 0 ? out.order_name : "";
@@ -1570,6 +2216,18 @@ static int replay_body(tr_wpair_t *st, const tr_wpair_pxbar_t *self, size_t nsel
             e.pending = last ? 1 : 0;
             e.contracts = out.contracts;
             e.name = out.order_name != 0 ? out.order_name : "";
+            push_event(ev, cap, &kept, &total, &e);
+        }
+        if (out.order2_kind != TR_WPAIR_ORDER_NONE) {
+            tr_wpair_event_t e;
+            memset(&e, 0, sizeof(e));
+            e.time_sec = (last ? s->open_us : self[i + 1].open_us) / INT64_C(1000000);
+            e.kind = out.order2_kind;
+            e.reason = out.order2_reason;
+            e.qty = out.order2_qty;
+            e.pending = last ? 1 : 0;
+            e.contracts = out.contracts;
+            e.name = out.order2_name != 0 ? out.order2_name : "";
             push_event(ev, cap, &kept, &total, &e);
         }
     }

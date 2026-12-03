@@ -114,55 +114,107 @@ static int minute_of(int64_t hhmmss) {
     return (int)(hour * 60 + minute);
 }
 
+static void plot_gap_store(double *px, int32_t *mins, int *n, int minute, double price) {
+    int i;
+    if (!(price > 0.0)) {
+        return;
+    }
+    if (*n > 0 && mins[0] == minute) {
+        px[0] = price;
+        return;
+    }
+    for (i = 59; i >= 1; i--) {
+        px[i] = px[i - 1];
+        mins[i] = mins[i - 1];
+    }
+    px[0] = price;
+    mins[0] = minute;
+    if (*n < 60) {
+        (*n)++;
+    }
+}
+
+static int plot_gap_find(const double *px, const int32_t *mins, int n, int minute, double *out) {
+    int i;
+    for (i = 0; i < n; i++) {
+        if (mins[i] == minute && px[i] > 0.0) {
+            *out = px[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void plot_gap_push(tr_wplot_t *st, const tr_wplot_bar_t *b) {
     int minute = minute_of(b->stime);
-    int i;
     int aligned = self_1m(b) && d3_1m(b) && b->d3_date == b->sdate && b->d3_time == b->stime &&
                   b->close > 0.0 && b->d3_close > 0.0;
-    st->gap_entry = 0;
-    if (!aligned) {
-        st->gap_n = 0;
-        return;
+    int k;
+    double worst = 0.0;
+    if (st->gap_nc > 0 && (b->sdate != st->gap_sdate || b->bdate != st->gap_bdate)) {
+        st->gap_nc = 0;
+        st->gap_np = 0;
     }
-    if (st->gap_n > 0 &&
-        (b->sdate != st->gap_sdate || b->bdate != st->gap_bdate || minute - st->gap_min[0] != 1)) {
-        st->gap_n = 0;
-    }
-    for (i = 29; i >= 1; i--) {
-        st->gap_c[i] = st->gap_c[i - 1];
-        st->gap_p[i] = st->gap_p[i - 1];
-        st->gap_min[i] = st->gap_min[i - 1];
-    }
-    st->gap_c[0] = b->close;
-    st->gap_p[0] = b->d3_close;
-    st->gap_min[0] = minute;
     st->gap_sdate = b->sdate;
     st->gap_bdate = b->bdate;
-    if (st->gap_n < 30) {
-        st->gap_n++;
+    if (self_1m(b)) {
+        plot_gap_store(st->gap_c, st->gap_c_min, &st->gap_nc, minute, b->close);
     }
-    if (st->gap_n < 30) {
+    if (d3_1m(b) && b->d3_date == b->sdate && b->d3_close > 0.0) {
+        plot_gap_store(st->gap_p, st->gap_p_min, &st->gap_np, minute_of(b->d3_time), b->d3_close);
+    }
+    st->gap_entry = 0;
+    if (!aligned) {
         return;
     }
-    {
-        double worst = 0.0;
-        for (i = 0; i < 30; i++) {
-            if (st->gap_min[0] - st->gap_min[i] != i || !(st->gap_c[i] > 0.0) || !(st->gap_p[i] > 0.0)) {
-                return;
-            }
+    for (k = 0; k < 15; k++) {
+        double self_now = 0.0;
+        double self_base = 0.0;
+        double opp_now = 0.0;
+        double opp_base = 0.0;
+        int target = minute - k;
+        int base = target - 15;
+        double self_ret;
+        double opp_ret;
+        double diff;
+        if (!plot_gap_find(st->gap_c, st->gap_c_min, st->gap_nc, target, &self_now) ||
+            !plot_gap_find(st->gap_c, st->gap_c_min, st->gap_nc, base, &self_base) ||
+            !plot_gap_find(st->gap_p, st->gap_p_min, st->gap_np, target, &opp_now) ||
+            !plot_gap_find(st->gap_p, st->gap_p_min, st->gap_np, base, &opp_base) ||
+            !(self_base > 0.0) || !(opp_base > 0.0)) {
+            continue;
         }
-        for (i = 0; i < 15; i++) {
-            double self_ret = (st->gap_c[i] / st->gap_c[i + 15] - 1.0) * 100.0;
-            double opp_ret = (st->gap_p[i] / st->gap_p[i + 15] - 1.0) * 100.0;
-            double diff = self_ret - opp_ret;
-            if (diff < 0.0) {
-                diff = -diff;
-            }
-            if (diff > worst) {
-                worst = diff;
-            }
+        self_ret = (self_now / self_base - 1.0) * 100.0;
+        opp_ret = (opp_now / opp_base - 1.0) * 100.0;
+        diff = self_ret - opp_ret;
+        if (diff < 0.0) {
+            diff = -diff;
         }
-        st->gap_entry = worst < 150.0;
+        if (diff > worst) {
+            worst = diff;
+        }
+    }
+    st->gap_entry = worst < 150.0;
+}
+
+void tr_wplot_note_px(tr_wplot_t *st, int64_t sdate, int64_t bdate, int64_t hhmmss,
+                      double self_px, double opp_px) {
+    int minute;
+    if (st == 0) {
+        return;
+    }
+    minute = minute_of(hhmmss);
+    if ((st->gap_nc > 0 || st->gap_np > 0) && (sdate != st->gap_sdate || bdate != st->gap_bdate)) {
+        st->gap_nc = 0;
+        st->gap_np = 0;
+    }
+    st->gap_sdate = sdate;
+    st->gap_bdate = bdate;
+    if (self_px > 0.0) {
+        plot_gap_store(st->gap_c, st->gap_c_min, &st->gap_nc, minute, self_px);
+    }
+    if (opp_px > 0.0) {
+        plot_gap_store(st->gap_p, st->gap_p_min, &st->gap_np, minute, opp_px);
     }
 }
 

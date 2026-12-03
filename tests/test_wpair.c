@@ -44,6 +44,7 @@ static tr_wpair_bar_t bar_at(int32_t index, int64_t date, int64_t t, int32_t day
     b.low = px - 1.0;
     b.close = px;
     b.d3_date = date;
+    b.d3_bdate = date;
     b.d3_time = t;
     b.d3_compress = 2;
     b.d3_interval = 1;
@@ -1232,7 +1233,7 @@ static void test_v45_second_final_above_target_at_entry_thirty(void) {
     o = step(&st, b);
     TR_CHECK(o.entry_elapsed == 30);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
-    TR_CHECK(o.trail_active == 1);
+    TR_CHECK(o.trail_active == 0);
 }
 
 static void test_v45_trailing_exact_target_boundary(void) {
@@ -1254,18 +1255,14 @@ static void test_v45_trailing_exact_target_boundary(void) {
     o = step(&st, b);
     TR_CHECK(o.pair_pct == 50.0);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
-    TR_CHECK(o.trail_active == 1);
-    TR_CHECK(o.trail_target == 50.0);
-    TR_CHECK(o.trail_peak == 50.0);
-    TR_CHECK(o.trail_protect == 40.0);
+    TR_CHECK(o.trail_active == 0);
 
     b.close = nextafter(15.0, INFINITY);
     b.d3_close = b.close;
     o = step(&st, b);
     TR_CHECK(o.pair_pct > 50.0);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
-    TR_CHECK(o.trail_active == 1);
-    TR_CHECK(o.trail_peak > 50.0);
+    TR_CHECK(o.trail_active == 0);
 }
 
 static void test_v45_second_final_exact_target_boundary(void) {
@@ -1287,14 +1284,14 @@ static void test_v45_second_final_exact_target_boundary(void) {
     o = step(&st, b);
     TR_CHECK(o.pair_pct == 50.0);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
-    TR_CHECK(o.trail_active == 1);
+    TR_CHECK(o.trail_active == 0);
 
     b.close = nextafter(15.0, INFINITY);
     b.d3_close = b.close;
     o = step(&st, b);
     TR_CHECK(o.pair_pct > 50.0);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
-    TR_CHECK(o.trail_active == 1);
+    TR_CHECK(o.trail_active == 0);
 }
 
 static void test_v45_trailing_steps_checkpoint_and_reset(void) {
@@ -1303,56 +1300,41 @@ static void test_v45_trailing_steps_checkpoint_and_reset(void) {
     tr_wpair_out_t o;
     int32_t next = v45_first_done(&st);
 
-    b = bar_at(next, THU, 115000, 60, 14.01);
+    b = bar_at(next, THU, 115000, 60, 12.0);
     o = step(&st, b);
     TR_CHECK(o.entry_elapsed == 29);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
-    TR_CHECK(o.trail_active == 1);
-    TR_CHECK(near(o.trail_target, 40.0));
-    TR_CHECK(near(o.trail_peak, 40.1));
-    TR_CHECK(near(o.trail_protect, 30.0));
+    TR_CHECK(o.trail_active == 0);
 
-    b = bar_at(next + 1, THU, 115100, 61, 14.5);
+    b = bar_at(next + 1, THU, 115100, 61, 12.2);
     o = step(&st, b);
     TR_CHECK(o.entry_elapsed == 30);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
-    TR_CHECK(o.trail_active == 1);
-    TR_CHECK(near(o.trail_peak, 45.0));
-    TR_CHECK(near(o.trail_protect, 30.0));
+    TR_CHECK(o.trail_active == 0);
 
-    b = bar_at(next + 2, THU, 115200, 62, 15.0);
-    o = step(&st, b);
-    TR_CHECK(near(o.trail_peak, 50.0));
-    TR_CHECK(near(o.trail_protect, 40.0));
-
-    b = bar_at(next + 3, THU, 115300, 63, 16.0);
-    o = step(&st, b);
-    TR_CHECK(near(o.trail_peak, 60.0));
-    TR_CHECK(near(o.trail_protect, 50.0));
-    b.close = 14.5;
-    b.d3_close = 14.5;
+    b = bar_at(next + 2, THU, 115200, 62, 12.4);
     o = step(&st, b);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
-    TR_CHECK(near(o.trail_peak, 50.0));
-    TR_CHECK(near(o.trail_protect, 40.0));
+
+    b = bar_at(next + 3, THU, 115300, 63, 12.6);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    b.close = 12.2;
+    b.d3_close = 12.2;
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
 
     b = bar_at(next + 4, THU, 115400, 64, 9.0);
     b.d3_close = 17.0;
     b.price_ratio = 100.0;
     b.three_ratio = 80.0;
     o = step(&st, b);
-    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_ALL);
-    TR_CHECK(o.order_reason == 14);
-    TR_CHECK(strcmp(o.order_name, "2차추적청산") == 0);
     TR_CHECK(o.self_resid_pct < 0.0);
+    TR_CHECK(o.order_reason != 10);
 
     o = step(&st, bar_at(next + 5, FRI, 100000, 10, 10.0));
-    TR_CHECK(o.market_position == 0);
-    TR_CHECK(o.used_today == 0);
-    TR_CHECK(o.trail_active == 0);
-    TR_CHECK(o.trail_target == 0.0);
-    TR_CHECK(o.trail_peak == 0.0);
-    TR_CHECK(o.trail_protect == 0.0);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_ALL);
+    TR_CHECK(o.order_reason == 4);
 }
 
 static void test_v45_disables_v34_residual_exits(void) {
@@ -1543,7 +1525,7 @@ static void test_v12_either_leg_take_and_weekday_trail(void) {
     b = bar_at(6, TUE, 100500, 45, 4.65);
     b.d3_close = 4.35;
     o = step(&st, b);
-    TR_CHECK(o.trail_active == 1);
+    TR_CHECK(o.trail_active == 0);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
 
     b = bar_at(7, TUE, 100600, 46, 3.72);
@@ -1678,6 +1660,8 @@ static void test_v9_stop_and_idle_cut(void);
 static void test_v9_book_flat_cut(void);
 static void test_v11_compress_take_and_range(void);
 static void test_v16_gap_qty_and_giveback(void);
+static void test_v20_book_and_lead(void);
+static void test_v21_half_trail_and_cross(void);
 
 int main(void) {
     test_defaults_and_reject();
@@ -1716,7 +1700,183 @@ int main(void) {
     test_v9_book_flat_cut();
     test_v11_compress_take_and_range();
     test_v16_gap_qty_and_giveback();
+    test_v20_book_and_lead();
+    test_v21_half_trail_and_cross();
     TR_TEST_SUMMARY();
+}
+
+/* V21: 손실 홀수는 절반 올림, 1차 뒤 파란 40에서 추적, 60분 후 20 하향은 전량. */
+static void test_v21_half_trail_and_cross(void) {
+    tr_wpair_t st;
+    tr_wpair_bar_t b;
+    tr_wpair_out_t o;
+    int32_t next;
+    int i;
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    next = open_pos(&st, 1, TUE, 4.0, 40, &o);
+    TR_CHECK(o.contracts == 5);
+    b = bar_at(next, TUE, 110000, 80, 3.0);
+    b.d3_close = 6.0;
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_PART);
+    TR_CHECK(o.order_leg == 1);
+    TR_CHECK(o.order_qty == 3);
+    TR_CHECK(o.order2_kind == TR_WPAIR_ORDER_EXIT_PART);
+    TR_CHECK(o.order2_qty == 2);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    next = open_pos(&st, 1, TUE, 4.0, 40, &o);
+    o = step(&st, bar_at(next, TUE, 110000, 80, 4.4));
+    TR_CHECK(o.order_reason == 1);
+    o = step(&st, bar_at(next + 1, TUE, 110100, 81, 4.4));
+    TR_CHECK(o.first_pending == 0);
+    b = bar_at(next + 2, TUE, 110200, 82, 6.0);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    b = bar_at(next + 3, TUE, 110300, 83, 5.2);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_ALL);
+    TR_CHECK(o.order_reason == 14);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    next = open_pos(&st, 1, TUE, 2.0, 40, &o);
+    for (i = 0; i <= 60; i++) {
+        b = bar_at(next + i, TUE, hhmm_from_minute(601 + i), 81 + i, 2.3);
+        o = step(&st, b);
+        TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE || o.order_reason == 1);
+    }
+    b = bar_at(next + 61, TUE, hhmm_from_minute(662), 142, 2.5);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    b = bar_at(next + 62, TUE, hhmm_from_minute(663), 143, 2.2);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_ALL);
+    TR_CHECK(o.order_reason == 33);
+    TR_CHECK(strcmp(o.order_name, "비만기합산전량") == 0);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    next = open_pos(&st, 1, TUE, 2.0, 40, &o);
+    for (i = 0; i <= 60; i++) {
+        b = bar_at(next + i, TUE, hhmm_from_minute(601 + i), 81 + i, 2.3);
+        o = step(&st, b);
+        TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE || o.order_reason == 1);
+    }
+    b = bar_at(next + 61, TUE, hhmm_from_minute(662), 142, 2.5);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    b = bar_at(next + 62, TUE, hhmm_from_minute(663), 143, 2.2);
+    b.d3_bdate = THU;
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_PART);
+    TR_CHECK(o.order_reason == 35);
+    TR_CHECK(o.order_qty == 2);
+    TR_CHECK(o.order2_qty == 2);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    next = open_pos(&st, 1, THU, 10.0, 40, &o);
+    TR_CHECK(o.contracts == 2);
+    b = bar_at(next, THU, hhmm_from_minute(602), 81, 11.5);
+    o = step(&st, b);
+    TR_CHECK(o.order_reason == 9);
+    o = step(&st, bar_at(next + 1, THU, hhmm_from_minute(603), 82, 11.5));
+    TR_CHECK(o.contracts == 1);
+    for (i = 2; i <= 60; i++) {
+        b = bar_at(next + i, THU, hhmm_from_minute(601 + i), 81 + i, 11.5);
+        o = step(&st, b);
+        TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    }
+    b = bar_at(next + 61, THU, hhmm_from_minute(662), 142, 12.5);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    b = bar_at(next + 62, THU, hhmm_from_minute(663), 143, 11.0);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+}
+
+/* 1차 뒤 +1%/+3%, 주도 반납, 빈 분봉은 150 격차를 막지 않는다. */
+static void test_v20_book_and_lead(void) {
+    tr_wpair_t st;
+    tr_wpair_bar_t b;
+    tr_wpair_out_t o;
+    int32_t next;
+    int i;
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    next = open_pos(&st, 1, TUE, 2.0, 40, &o);
+    b = bar_at(next, TUE, 110000, 80, 2.2);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_PART);
+    TR_CHECK(o.order_reason == 1);
+    o = step(&st, bar_at(next + 1, TUE, 110100, 81, 2.2));
+    TR_CHECK(o.first_pending == 0);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    b = bar_at(next + 2, TUE, 110200, 82, 1.88);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_ALL);
+    TR_CHECK(o.order_reason == 30);
+    TR_CHECK(strcmp(o.order_name, "전체10후최소3보호") == 0);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    next = open_pos(&st, 1, TUE, 2.0, 40, &o);
+    o = step(&st, bar_at(next, TUE, 110000, 80, 2.2));
+    TR_CHECK(o.order_reason == 1);
+    o = step(&st, bar_at(next + 1, TUE, 110100, 81, 2.2));
+    b = bar_at(next + 2, TUE, 110200, 82, 1.80);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_ALL);
+    TR_CHECK(o.order_reason == 28);
+    TR_CHECK(strcmp(o.order_name, "일차후전체최소이익보호") == 0);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    next = open_pos(&st, 1, TUE, 2.0, 40, &o);
+    o = step(&st, bar_at(next, TUE, 110000, 80, 2.2));
+    o = step(&st, bar_at(next + 1, TUE, 110100, 81, 2.2));
+    b = bar_at(next + 2, TUE, 110200, 82, 2.8);
+    b.d3_close = 2.2;
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    b = bar_at(next + 3, TUE, 110300, 83, 2.4);
+    b.d3_close = 2.2;
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_PART);
+    TR_CHECK(o.order_reason == 32);
+    TR_CHECK(o.order_leg == 1);
+    TR_CHECK(o.order2_kind == TR_WPAIR_ORDER_NONE);
+    TR_CHECK(strcmp(o.order_name, "주도상승반납30_삼선") == 0);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    b = bar_at(1, TUE, 100000, 40, 2.5);
+    b.d3_close = 2.8;
+    b.d3_open = 2.8;
+    b.d3_high = 3.8;
+    b.d3_low = 1.8;
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_ENTRY);
+    TR_CHECK(o.order_leg == 1);
+    TR_CHECK(o.order_qty == 8);
+    TR_CHECK(o.order2_kind == TR_WPAIR_ORDER_ENTRY);
+    TR_CHECK(o.order2_leg == 2);
+    TR_CHECK(o.order2_qty == 7);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    b = bar_at(1, TUE, 100000, 40, 2.5);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_ENTRY);
+    fresh_v45(&st, TR_WPAIR_LONG);
+    tr_wpair_note_px(&st, TUE, TUE, 94500, 2.5, 0.4);
+    b = bar_at(1, TUE, 100000, 40, 2.5);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    for (i = 20; i >= 16; i--) {
+        b = bar_at(1 - i, TUE, hhmm_from_minute(600 - i), 40 - i, 2.2);
+        o = step(&st, b);
+    }
+    b = bar_at(1, TUE, 100000, 40, 2.2);
+    o = step(&st, b);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_ENTRY);
 }
 
 /* 격차 150pp는 진입을 막고, 7계약 1차는 3계약, 30% 뒤 10% 미만은 잔량 전부. */
@@ -1764,9 +1924,7 @@ static void test_v16_gap_qty_and_giveback(void) {
     b = bar_at(next + 3, TUE, 110300, 83, 2.1);
     o = step(&st, b);
     TR_CHECK(o.pair_pct < 10.0);
-    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_ALL);
-    TR_CHECK(o.order_reason == 26);
-    TR_CHECK(strcmp(o.order_name, "합산30후10미만전량") == 0);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
 
     fresh_v45(&st, TR_WPAIR_LONG);
     next = open_pos(&st, 1, THU, 10.0, 40, &o);
@@ -1784,9 +1942,7 @@ static void test_v16_gap_qty_and_giveback(void) {
         TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
     }
     o = step(&st, bar_at(next + 12, THU, 111200, 92, 10.6));
-    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_EXIT_ALL);
-    TR_CHECK(o.order_reason == 27);
-    TR_CHECK(strcmp(o.order_name, "일차후10분수익보호") == 0);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
 
     fresh_v45(&st, TR_WPAIR_LONG);
     for (i = 29; i >= 1; i--) {

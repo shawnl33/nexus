@@ -2,10 +2,13 @@
 #define TR_WEEKLY_PAIR_V1_H
 
 /* 위클리 옵션 페어 주문.
- * 양매수 V16: reference/yeslanguage/signals/#우드스탁_위클리_페어시스템_양매수.txt
- *   (2026-11-29). 손익은 신호 다음 1분 봉 시가. 공통손절은 -20이 연속 2봉.
- *   1차 목표는 합산 +10. 최근 15분 콜풋 격차 150pp면 신규 진입을 막는다.
- *   호가평탄반감30은 없다.
+ * 양매수 V21: reference/yeslanguage/signals/#우드스탁_위클리_페어시스템_양매수.txt
+ *   (2026-12-03). 손익은 신호 다음 1분 봉 시가. 1차 전 공통손절은 -20이 연속 2봉.
+ *   1차 목표는 합산 +10. 진입이 압축이었다가 30분 안에 풀리면 +15.
+ *   계산되는 15분 격차가 150pp 이상이면 신규 진입을 막는다.
+ *   없는 분봉은 건너뛴다. 호가평탄반감30은 없다.
+ *   1차 뒤에는 거래전체 +1%, +10%를 본 뒤의 +3%, 파란합산 40% 추적, 주도 종목 규칙을 쓴다.
+ *   파란합산이 20%를 넘긴 뒤 3% 이하이면 잔량을 모두 판다.
  * 양매수 V34: 같은 계열의 이전 사슬.
  * 양매도 V3:  reference/yeslanguage/signals/#우드스탁_위클리_페어시스템_양매도.txt 704~1076.
  * V34와 양매도는 청산 사슬이 같고 V12 양매수는 1차 다음 봉부터 요일과 관계없이 2차 추적을 쓴다.
@@ -62,7 +65,12 @@ typedef struct {
     int ruleset; /* TR_WPAIR_RULES_*. V12가 현재 양매수 원본 */
     int expiry_override; /* V45 만기당일지정 */
     int32_t early_second_min; /* V45 조기이차기준분 */
-    double trail_interval; /* V45 이차추적간격 */
+    double trail_interval; /* V45 이차추적간격. V20 1차 후 추적 간격 */
+    double book_floor; /* V20 일차후최소보호율. 기본 1 */
+    int32_t trail_wait_min; /* 입력은 남긴다. V21 파란 40 추적은 이 대기를 쓰지 않는다 */
+    double lead_floor; /* V20 주도잔량보호여유율. 기본 1 */
+    int32_t state_bars; /* V21 상태관찰봉수. 기본 15 */
+    double state_ignore; /* V21 상태무시변화율. 기본 0 */
 } tr_wpair_config_t;
 
 /* 이 차트(Data1)와 상대(Data3), 선물 1분(Data2), 점수에서 읽은 값. */
@@ -77,6 +85,7 @@ typedef struct {
     int interval; /* BarInterval. 1분은 1 */
     double open, high, low, close;
     int64_t d3_date, d3_time;
+    int64_t d3_bdate; /* 반대 다리 영업일. 0이면 차트 영업일만 본다 */
     int d3_compress, d3_interval;
     double d3_open, d3_high, d3_low, d3_close;
     int64_t d2_date, d2_time;
@@ -111,7 +120,23 @@ typedef struct {
     int order_kind;
     int32_t order_qty;
     int order_reason; /* 0 진입, 1·2·3·4·9·10·11·12·14 청산, 13 저수익 부분 */
+    int order_leg; /* 0 양쪽, 1 콜(자측), 2 풋(상대) */
     const char *order_name;
+    int order2_kind;
+    int32_t order2_qty;
+    int order2_reason;
+    int order2_leg;
+    const char *order2_name;
+    double v20_book; /* 거래전체. 실현+잔량, 최초 원금 대비 */
+    double v20_realized_pct;
+    double v20_mtm_pct;
+    double protect_line;
+    int protect_on;
+    double v21_guard;
+    int v21_guard_on;
+    double v21_trail;
+    int v21_trail_on;
+    int v21_flat_show; /* 양쪽이 다 청산된 뒤 지표를 0으로 둔다 */
     int entry_pending;
     int exit_req;
     int exit_reason;
@@ -207,7 +232,62 @@ typedef struct {
     int order_kind;
     int32_t order_qty;
     int order_reason;
+    int order_leg; /* 0 양쪽, 1 콜, 2 풋 */
     const char *order_name;
+    int order2_kind;
+    int32_t order2_qty;
+    int order2_reason;
+    int order2_leg;
+    const char *order2_name;
+    int32_t pos_self;
+    int32_t pos_opp;
+    int32_t prev_pos_self;
+    int32_t prev_pos_opp;
+    double v20_realized_self;
+    double v20_realized_opp;
+    double v20_book;
+    double v20_realized_pct;
+    double v20_mtm_pct;
+    int v20_book_ok;
+    int v20_profit;
+    int v20_solo_on;
+    double v20_solo_high;
+    double v20_floor;
+    int v20_flat;
+    int v20_opp_wait;
+    int v20_pre_exit;
+    int v20_lead; /* 0 없음, 1 콜, 2 풋 */
+    int v20_lead_part;
+    double v20_lead_peak;
+    int v20_trail_fire;
+    double v18_trail_high;
+    double v18_trail_line;
+    int v21_goal15;
+    int v21_entry_sq;
+    int v21_entry_tight;
+    int v21_broke20;
+    int v21_arm20;
+    int v21_arm15;
+    int v21_cross_done;
+    int v21_candidate;
+    int v21_blue_ok;
+    double v21_blue;
+    int v21_had;
+    int v21_guard_on;
+    double v21_guard;
+    int v21_trail_on;
+    double v21_trail;
+    int v21_ring_n;
+    int64_t v21_ring_date;
+    int32_t v21_ring_min[64];
+    double v21_ring_c[64];
+    double v21_ring_p[64];
+    int v20_asym;
+    int v20_self_loser;
+    int v20_opp_loser;
+    int32_t v20_opp_cut;
+    double protect_line;
+    int protect_on;
     int trail_active;
     double trail_target;
     double trail_peak;
@@ -281,12 +361,15 @@ typedef struct {
     int32_t v16_guard_seen;
     int v16_guard_allow;
     int32_t v16_sig_bar;
-    double gap_c[30];
-    double gap_p[30];
-    int32_t gap_min[30];
+    /* V20. 각 다리 최근 60개 시각. 없는 분은 남기고 계산되는 격차만 본다. */
+    double gap_c[60];
+    double gap_p[60];
+    int32_t gap_c_min[60];
+    int32_t gap_p_min[60];
     int64_t gap_sdate;
     int64_t gap_bdate;
-    int gap_n;
+    int gap_nc;
+    int gap_np;
     int gap_entry;
 } tr_wpair_rt;
 
@@ -306,6 +389,10 @@ int tr_wpair_init(tr_wpair_t *st, int side, const tr_wpair_config_t *cfg);
 
 /* 실패 시 -1. out은 NULL이면 상태만 갱신한다. */
 int tr_wpair_eval(tr_wpair_t *st, const tr_wpair_bar_t *bar, tr_wpair_out_t *out);
+
+/* 체결 없는 분도 격차 시계에 넣는다. 가격 0은 그 다리를 건너뛴다. */
+void tr_wpair_note_px(tr_wpair_t *st, int64_t sdate, int64_t bdate, int64_t hhmmss,
+                      double self_px, double opp_px);
 
 /* 오래된 봉이 앞이다. 시각·가격은 호출자가 맞춘다. day_index는 선물 봉의 당일 순번(0부터). */
 typedef struct {
