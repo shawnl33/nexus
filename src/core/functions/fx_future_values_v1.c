@@ -32,7 +32,7 @@ void tr_fxfv_eval(tr_fxfv_t *s, const tr_fxfv_input_t *in) {
         return;
     }
     const double ps = s->cfg.price_scale;
-    int64_t key = tr_fx_session_key_v1(in->date, in->time);
+    int64_t key = in->bdate_key ? in->date : tr_fx_session_key_v1(in->date, in->time);
 
     /* 출력 기본값 (원본 129~147줄) */
     memset(&s->out, 0, sizeof(s->out));
@@ -79,7 +79,8 @@ void tr_fxfv_eval(tr_fxfv_t *s, const tr_fxfv_input_t *in) {
     rin.session_reset = reset;
     rin.session_bars = bars;
     rin.price = (in->high + in->low) / 2.0;
-    rin.bar_open = in->bar_open;
+    rin.sdate = in->date;
+    rin.stime = in->time;
     tr_fxreg_eval(&s->reg_pred, &rin);
 
     /* FXPredictV2 (원본 165~185줄) — H/L/C는 세션TR용 (원본 chart builtin 대응) */

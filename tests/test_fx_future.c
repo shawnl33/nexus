@@ -122,6 +122,24 @@ static void test_session_boundary_reset(void) {
     TR_CHECK(!s.session_reset && s.session_bars == 2);
 }
 
+/* 국내판: 세션 키는 BDate. 같은 영업일의 15:30은 세션을 나누지 않는다. */
+static void test_bdate_key_ignores_clock(void) {
+    tr_fxfv_t s;
+    tr_fxfv_config_t cfg = test_cfg();
+    tr_fxfv_init(&s, &cfg);
+    for (int i = 1; i <= 6; i++) {
+        tr_fxfv_input_t in = make_bar(i, t_at(i - 1));
+        in.bdate_key = 1;
+        tr_fxfv_eval(&s, &in);
+    }
+    TR_CHECK(s.out.score == 3.0);
+
+    tr_fxfv_input_t in = make_bar(7, 153000);
+    in.bdate_key = 1;
+    tr_fxfv_eval(&s, &in);
+    TR_CHECK(!s.session_reset && s.session_bars == 7);
+}
+
 /* 동일 봉 재평가: 봉 상대 시리즈가 복원되어 1회분만 반영된다 */
 static void test_same_bar_restore(void) {
     tr_fxfv_t s;
@@ -294,6 +312,7 @@ static void test_relink_independence(void) {
 int main(void) {
     test_values_match_references();
     test_session_boundary_reset();
+    test_bdate_key_ignores_clock();
     test_same_bar_restore();
     test_core_market_uses_chart_vwap();
     test_core_market_slope_needs_prev_valid();

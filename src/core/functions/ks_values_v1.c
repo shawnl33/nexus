@@ -78,7 +78,8 @@ void tr_ksv_eval(tr_ksv_t *s, const tr_ksv_input_t *in) {
     rin.session_reset = reset;
     rin.session_bars = bars;
     rin.price = (in->high + in->low) / 2.0;
-    rin.bar_open = in->bar_open;
+    rin.sdate = in->bdate;
+    rin.stime = in->stime;
     tr_fxreg_eval(&s->reg_pred, &rin);
 
     tr_fxp2_input_t pin;

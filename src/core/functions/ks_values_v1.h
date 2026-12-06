@@ -48,6 +48,7 @@ typedef struct {
     int32_t day_index;     /* DayIndex */
     int32_t current_bar;   /* CurrentBar */
     tr_time_us_t bar_open; /* 새 봉 판정 (Index 대응) */
+    int64_t stime;         /* sTime. 회귀의 새 봉 판정 */
     double high, low, close;
     double volume;
 } tr_ksv_input_t;

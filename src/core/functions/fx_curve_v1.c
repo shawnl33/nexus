@@ -69,6 +69,11 @@ void tr_fxc_eval(tr_fxc_t *s, const tr_fxc_input_t *in) {
     s->change = fabs(s->pred_price - s->low_curve);
     s->direction = s->pred_price - s->low_curve;
 
+    /* 원본 72~75줄. 이전기울기 = MinLRS 가 먼저라 기울기변화는 0이다. */
+    s->prev_slope = s->slope;
+    s->inflection = (s->slope * s->prev_slope) * 1000.0;
+    s->slope_change = s->slope - s->prev_slope;
+
     s->last_minlrl = minlrl; /* 다음 봉의 MinLRL[1] 후보 */
 }
 

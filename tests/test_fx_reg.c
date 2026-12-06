@@ -39,7 +39,8 @@ static tr_fxreg_input_t make_in(bool reset, double price, int64_t open) {
     in.session_reset = reset;
     in.session_bars = 1; /* 원본 본문 미사용 — 아무 값이나 */
     in.price = price;
-    in.bar_open = open;
+    in.sdate = 20260101;
+    in.stime = open;
     return in;
 }
 
@@ -48,6 +49,17 @@ static void test_auto_period(void) {
     TR_CHECK(tr_fxreg_init(&s, TR_COMPRESS_TICK, 0) && s.n == 30);
     TR_CHECK(tr_fxreg_init(&s, TR_COMPRESS_SEC, 0) && s.n == 30);
     TR_CHECK(tr_fxreg_init(&s, TR_COMPRESS_MIN, 1) && s.n == 30);
+    {
+        tr_fxreg_input_t in = make_in(false, 1.0, 1);
+        tr_fxreg_eval(&s, &in);
+        TR_CHECK(s.auto_session_reset == 1); /* 분봉 30 이하 */
+    }
+    tr_fxreg_init(&s, TR_COMPRESS_DAY, 1);
+    {
+        tr_fxreg_input_t in = make_in(false, 1.0, 1);
+        tr_fxreg_eval(&s, &in);
+        TR_CHECK(s.auto_session_reset == 0);
+    }
     TR_CHECK(tr_fxreg_init(&s, TR_COMPRESS_MIN, 5) && s.n == 18);
     TR_CHECK(tr_fxreg_init(&s, TR_COMPRESS_MIN, 15) && s.n == 10);
     TR_CHECK(tr_fxreg_init(&s, TR_COMPRESS_MIN, 30) && s.n == 6);
@@ -130,7 +142,7 @@ static void test_session_reset(void) {
     TR_CHECK(s.slope == slope);
 
     /* 같은 봉 재평가에 리셋 신호가 와도 리셋되지 않는다 (원본: 리셋은 새 봉 블록 안) */
-    in = make_in(true, 500.0, 11); /* bar_open 동일 = 같은 봉 */
+    in = make_in(true, 500.0, 11); /* sTime 동일 = 같은 봉 */
     tr_fxreg_eval(&s, &in);
     TR_CHECK(ylv_count(&s.prices) == 5); /* 리셋되지 않고 [0]만 갱신 */
 }

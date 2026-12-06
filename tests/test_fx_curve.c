@@ -60,6 +60,9 @@ static void test_perfect_line(void) {
     TR_CHECK(fabs(s.pred_price - 168.0) < 1e-9);
     TR_CHECK(fabs(s.direction - 22.0) < 1e-9);
     TR_CHECK(fabs(s.change - 22.0) < 1e-9);
+    /* 원본 72~75줄: 이전기울기에 현재 기울기를 먼저 넣어 변화는 0 */
+    TR_CHECK(s.slope_change == 0.0);
+    TR_CHECK(fabs(s.inflection - s.slope * s.slope * 1000.0) < 1e-9);
 }
 
 /* 워밍업 n=1: 기울기 0·절편=현재 중간값 — 0 채움 회귀가 아니다 (htf와 다른 점) */

@@ -53,8 +53,11 @@ void tr_fxreg_eval(tr_fxreg_t *s, const tr_fxreg_input_t *in) {
     if (s == 0 || in == 0) {
         return;
     }
-    /* 새 봉 판정 (원본 56~66줄: sDate/sTime 변화 — 포팅은 bar open_time으로) */
-    bool is_new_bar = !s->has_bar || in->bar_open != s->last_bar_open;
+    /* 원본 52~54줄. 리셋 조건에는 들어가지 않는다. */
+    s->auto_session_reset = (s->compress == TR_COMPRESS_MIN && s->bar_interval <= 30) ? 1 : 0;
+
+    /* 새 봉 판정 (원본 56~66줄: sDate 또는 sTime 변화) */
+    bool is_new_bar = !s->has_bar || in->sdate != s->last_sdate || in->stime != s->last_stime;
 
     if (is_new_bar) {
         /* 세션초기화==1인 새 봉에서 전일 자료 제거 (원본 71~80줄) */
@@ -62,7 +65,8 @@ void tr_fxreg_eval(tr_fxreg_t *s, const tr_fxreg_input_t *in) {
             ylv_clear(&s->prices);
         }
         ylv_push(&s->prices, in->price); /* 원본 82~88줄: 시프트 + 유효개수 상한 n (링 용량이 보장) */
-        s->last_bar_open = in->bar_open;
+        s->last_sdate = in->sdate;
+        s->last_stime = in->stime;
         s->has_bar = true;
     } else {
         /* 진행 중인 현재 봉은 배열 이동 없이 최신 가격만 갱신 (원본 91~92줄) */

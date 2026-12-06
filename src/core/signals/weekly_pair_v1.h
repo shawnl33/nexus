@@ -52,6 +52,7 @@ typedef struct {
     int64_t entry_start_time; /* 양매도 진입시작 HHMMSS */
     int64_t flat_time; /* 전량청산 HHMMSS */
     int meet_mode; /* 만남방식 1 범위, 2 종가 */
+    int meet_count_mode; /* 콜풋만남 1 재만남, 2 겹친 분 */
     double tolerance; /* 허용오차 */
     int diag; /* 진단출력사용. 주문에는 영향 없다 */
     int split_exit; /* 분할청산 */
@@ -106,7 +107,9 @@ typedef struct {
     double d2_yday_range;
     int sq_ready; /* 압준비. 1이면 개장 30분 이후 매물대 폭이 있다 */
     double sq_ratio; /* 압비율. 최근 90봉 최대폭 대비 백분율 */
-    int sq_release; /* 50% 미만 15봉 뒤 폭이 넓어진 30분 창 */
+    int sq_release; /* 예전 해제 30분 창. V22 진입은 이 값을 쓰지 않는다 */
+    int sq_bars; /* 폭비율 50 미만이 이어진 봉수 */
+    int sq_near; /* 15봉 이상, 비율 45 이상 50 미만, 폭이 직전 봉보다 큼 */
     int flat_valid; /* 평탄 카운트 유효. 0이면 호가 반감 청산 불가 */
     int flat_pos; /* 보호_위치Cnt */
     int flat_slope; /* 보호_기울기Cnt */
@@ -170,6 +173,20 @@ typedef struct {
     double trail_target;
     double trail_peak;
     double trail_protect;
+    int meet_day; /* 콜풋 당일 만남 누적. 0이면 숨김 */
+    int meet_sq; /* 현재 압축구간 만남. 압축이 아니면 0 */
+    int meet_add; /* 이 봉의 새 만남 */
+    int meet_hot; /* 종가 차이가 평균의 20% 초과 */
+    int meet_show_day;
+    int meet_show_sq;
+    int buy_ready; /* 매수가능 준비. 주문 가능과 다름 */
+    int gap_left;
+    int sq_bars;
+    int sq_near;
+    int three_show;
+    double three_ratio;
+    int break_show;
+    double break_ratio;
 } tr_wpair_out_t;
 
 /* 식의 Var. 봉 시작 복사용이며 포인터가 없다. */
@@ -309,7 +326,7 @@ typedef struct {
     int32_t morn_hi_opp;
     int high_block; /* 오전 고가 20 초과가 한쪽이라도 3봉이면 그날 진입 금지 */
     int morn_hi_any; /* 오전 고가 20 초과가 한 봉이라도 있으면 오전 진입 금지, 오후 삼선 상한 70 */
-    int entry_path; /* V12 양매수 1 삼선, 2 압축해제. 0이면 이전 주문명 */
+    int entry_path; /* V12 양매수 1 삼선, 2 압축. 0이면 이전 주문명 */
     /* V16. 사유 19 호가평탄반감30은 주문하지 않는다. */
     int v9_saw10;
     int v9_early_done;
@@ -371,6 +388,36 @@ typedef struct {
     int gap_nc;
     int gap_np;
     int gap_entry;
+    int gap_left; /* 격차 150이 남은 분. 0이면 강조 없음 */
+    /* V22 압축 진입. 직전 봉 말의 값이며 같은 봉을 다시 계산하면 복원된다. */
+    int v22_ok;
+    int64_t v22_date;
+    int v22_minute;
+    int32_t v22_day;
+    int v22_start;
+    int v22_count;
+    int v22_prev_meet;
+    int v22_last;
+    int v22_long_open; /* 장기장시작분. 당일 0번 봉의 분. 없으면 -1 */
+    int v22_long_sq;   /* 장기압축시작분. 폭비율 50 미만이 이어진 시작. 없으면 -1 */
+    int v22_gap; /* 이번 봉의 만남간격. 직전 만남이 없으면 -1 */
+    int buy_ready;
+    int meet_day;
+    int meet_sq;
+    int meet_prev;
+    int meet_prev_sq;
+    int meet_add;
+    int meet_hot;
+    int meet_show_day;
+    int meet_show_sq;
+    int disp_three;
+    double disp_three_ratio;
+    int disp_break;
+    double disp_break_ratio;
+    int disp_sq_bars;
+    int disp_sq_near;
+    int meet_inited;
+    int64_t meet_bdate;
 } tr_wpair_rt;
 
 typedef struct {
@@ -428,6 +475,7 @@ typedef struct {
     int ready;
     double ratio;
     int release;
+    int near;
     int n30, n40, n50, n60;
 } tr_wsq_point_t;
 

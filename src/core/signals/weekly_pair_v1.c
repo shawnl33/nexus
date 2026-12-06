@@ -537,6 +537,155 @@ static int v12_three_ok(const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b, i
     return b->three_ratio <= applied;
 }
 
+static int ranges_meet(const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b);
+
+/* 폭비율 50 미만이 이어진 구간에서, 45분 뒤 6회째 이후의 새 만남이고 직전 만남에서 15분이 지났으면 1.
+ * 같은 봉을 다시 계산해도 직전 봉의 횟수에서 시작한다. */
+static int v22_compress_entry(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b,
+                              int *long_entry) {
+    int minute = minute_of(b->d2_time);
+    int ok = b->sq_ready && d2_1m(b) && b->d2_date == b->sdate && b->d2_time == b->stime &&
+             b->sq_ratio >= 0.0 && b->sq_ratio < 50.0;
+    int prev_ok = r->v22_ok;
+    int64_t prev_date = r->v22_date;
+    int prev_minute = r->v22_minute;
+    int32_t prev_day = r->v22_day;
+    int session_reset = b->d2_date != prev_date || b->d2_day_index < prev_day ||
+                        (b->d2_day_index == 0 && prev_day != 0);
+    int cont = prev_ok && ok && !session_reset && minute == prev_minute + 1 &&
+               b->d2_day_index == prev_day + 1;
+    int start = -1;
+    int count = 0;
+    int prev_meet = 0;
+    int last = -1;
+    int gap = -1;
+    int cur_meet = 0;
+    int new_meet = 0;
+    int prices = b->compress == 2 && b->interval == 1 && b->d3_compress == 2 && b->d3_interval == 1 &&
+                 b->sdate == b->d3_date && b->stime == b->d3_time &&
+                 (b->d3_bdate == 0 || b->d3_bdate == b->bdate) && b->close > 0.0 && b->d3_close > 0.0;
+    int long_open = -1;
+    int long_sq = -1;
+    int long_ok = 0;
+    if (ok) {
+        start = minute;
+        if (cont) {
+            start = r->v22_start;
+            count = r->v22_count;
+            prev_meet = r->v22_prev_meet;
+            last = r->v22_last;
+        }
+        if (last >= 0) {
+            gap = minute - last;
+        }
+        if (prices) {
+            cur_meet = ranges_meet(cfg, b);
+            new_meet = cur_meet && !prev_meet;
+            if (new_meet) {
+                count += 1;
+                last = minute;
+            }
+            prev_meet = cur_meet;
+        }
+    }
+    if (session_reset) {
+        if (b->d2_day_index == 0) {
+            long_open = minute;
+        }
+    } else {
+        long_open = r->v22_long_open;
+    }
+    if (b->sq_ready && b->sq_ratio >= 0.0 && b->sq_ratio < 50.0) {
+        long_sq = minute;
+        if (!session_reset && b->d2_date == prev_date && minute == prev_minute + 1 &&
+            b->d2_day_index == prev_day + 1 && r->v22_long_sq >= 0) {
+            long_sq = r->v22_long_sq;
+        }
+    }
+    long_ok = long_open >= 0 && minute - long_open >= 120 && long_sq >= 0 && minute - long_sq >= 30 &&
+              b->sq_ready && d2_1m(b) && b->d2_date == b->sdate && b->d2_time == b->stime &&
+              b->sq_ratio >= 0.0 && b->sq_ratio < 50.0 && b->three_ready == 1 && b->three_peak > 0.0 &&
+              b->three_ratio >= 0.0 && b->three_ratio < 15.0 && b->break_ready == 1 && b->two_max > 0.0 &&
+              b->price_ratio >= 0.0 && b->price_ratio < 50.0;
+    r->v22_ok = ok;
+    r->v22_date = b->d2_date;
+    r->v22_minute = minute;
+    r->v22_day = b->d2_day_index;
+    r->v22_start = start;
+    r->v22_count = count;
+    r->v22_prev_meet = prev_meet;
+    r->v22_last = last;
+    r->v22_long_open = long_open;
+    r->v22_long_sq = long_sq;
+    r->v22_gap = ok ? gap : -1;
+    if (long_entry != 0) {
+        *long_entry = long_ok;
+    }
+    return b->d2_day_index >= 60 && ok && start >= 0 && minute - start >= 45 && count >= 6 && new_meet &&
+           gap >= 15 && b->three_ready == 1 && b->three_peak > 0.0 && b->three_ratio < 100.0;
+}
+
+/* 콜풋만남횟수. 허용오차 없는 고저 겹침. 집계방식 1은 재만남, 2는 겹친 분마다. */
+static void meet_display_step(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b) {
+    int new_day = r->meet_inited == 0 || b->bdate != r->meet_bdate;
+    int data_ok = b->compress == 2 && b->interval == 1 && b->d3_compress == 2 && b->d3_interval == 1 &&
+                  b->sdate == b->d3_date && b->stime == b->d3_time &&
+                  (b->d3_bdate == 0 || b->d3_bdate == b->bdate) && b->close > 0.0 && b->d3_close > 0.0 &&
+                  b->high >= b->low && b->d3_high >= b->d3_low && b->low > 0.0 && b->d3_low > 0.0;
+    int sq_data = b->sq_ready && d2_1m(b) && b->d2_date == b->sdate && b->d2_time == b->stime;
+    int squeezed = sq_data && b->sq_ratio >= 0.0 && b->sq_ratio < 50.0;
+    int mode = cfg->meet_count_mode == 2 ? 2 : 1;
+    int meet = 0;
+    int add = 0;
+    int hot = 0;
+    if (new_day) {
+        r->meet_day = 0;
+        r->meet_sq = 0;
+        r->meet_prev = 0;
+        r->meet_prev_sq = 0;
+        r->meet_bdate = b->bdate;
+        r->meet_inited = 1;
+    }
+    if (data_ok) {
+        double diff = b->close - b->d3_close;
+        meet = dmax(b->low, b->d3_low) <= dmin(b->high, b->d3_high);
+        add = meet && (mode == 2 || !r->meet_prev);
+        if (add) {
+            r->meet_day += 1;
+        }
+        if (diff < 0.0) {
+            diff = -diff;
+        }
+        hot = diff > (b->close + b->d3_close) * 0.10;
+    }
+    if (sq_data) {
+        if (squeezed) {
+            if (!r->meet_prev_sq) {
+                r->meet_sq = 0;
+            }
+            if (data_ok && meet && (mode == 2 || !r->meet_prev || !r->meet_prev_sq)) {
+                r->meet_sq += 1;
+            }
+        } else {
+            r->meet_sq = 0;
+        }
+        r->meet_prev_sq = squeezed;
+    }
+    if (data_ok) {
+        r->meet_prev = meet;
+    }
+    r->meet_add = add;
+    r->meet_hot = data_ok && hot;
+    r->meet_show_day = data_ok && r->meet_day > 0;
+    r->meet_show_sq = data_ok && sq_data && squeezed && r->meet_sq > 0;
+    r->disp_three = b->three_ready == 1 && b->three_peak > 0.0;
+    r->disp_three_ratio = b->three_ratio;
+    r->disp_break = b->break_ready == 1 && b->two_max > 0.0 && b->price_ratio < 90.0;
+    r->disp_break_ratio = b->price_ratio;
+    r->disp_sq_bars = b->sq_bars;
+    r->disp_sq_near = b->sq_near;
+}
+
 static int ranges_meet(const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b) {
     double tol = dmax(0.0, cfg->tolerance);
     if (cfg->meet_mode == 1) {
@@ -665,6 +814,7 @@ static void gap_push(tr_wpair_rt *r, const tr_wpair_bar_t *b) {
         gap_store(r->gap_p, r->gap_p_min, &r->gap_np, minute_of(b->d3_time), b->d3_close);
     }
     r->gap_entry = 0;
+    r->gap_left = 0;
     if (!aligned) {
         return;
     }
@@ -690,6 +840,12 @@ static void gap_push(tr_wpair_rt *r, const tr_wpair_bar_t *b) {
         diff = self_ret - opp_ret;
         if (diff < 0.0) {
             diff = -diff;
+        }
+        if (diff >= 150.0) {
+            int remain = 15 - k;
+            if (remain > r->gap_left) {
+                r->gap_left = remain;
+            }
         }
         if (diff > worst) {
             worst = diff;
@@ -1747,23 +1903,35 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
         int meet = 0;
         int entry_path = 0;
         if (side > 0) {
+            int minute_now = minute_of(b->d2_time);
             const double applied = b->d2_day_index < imax(0, cfg->afternoon_switch_bar)
                                        ? cfg->morning_three_max
                                        : cfg->afternoon_three_max;
             const int morning = b->d2_day_index < imax(0, cfg->afternoon_switch_bar);
             int three_ok = b->d2_date == b->sdate && d2_1m(b) && b->three_ready == 1 &&
                            b->three_peak > 0.0 && b->three_ratio < applied;
+            meet_display_step(r, cfg, b);
+            r->buy_ready = 0;
             if (v12) {
                 const int three_line = v12_three_ok(cfg, b, r->morn_hi_any);
-                const int release = b->sq_release && b->three_ready == 1 && b->three_peak > 0.0 &&
-                                    b->three_ratio <= 100.0;
+                int long_entry = 0;
+                const int compress = v22_compress_entry(r, cfg, b, &long_entry);
                 const int wide = b->sq_ready && b->sq_ratio >= 50.0;
-                if (three_line) {
+                const int ready_compress = b->d2_day_index >= 60 && r->v22_ok && r->v22_start >= 0 &&
+                                           minute_now - r->v22_start >= 45 && r->v22_count >= 5 &&
+                                           r->v22_gap >= 15 && b->three_ready == 1 && b->three_peak > 0.0 &&
+                                           b->three_ratio < 100.0;
+                if (three_line && wide) {
                     entry_path = 1;
-                } else if (release) {
+                } else if (compress || long_entry) {
                     entry_path = 2;
                 }
-                three_ok = wide && entry_path != 0;
+                three_ok = entry_path != 0;
+                r->buy_ready = period_ok && synced && b->d2_date == b->sdate && b->d2_time == b->stime &&
+                               b->d2_day_index >= imax(30, cfg->entry_start_bar) && b->stime < cfg->flat_time &&
+                               b->next_sdate == b->sdate && b->next_stime < cfg->flat_time && cfg->trade_off == 0 &&
+                               r->gap_entry &&
+                               ((three_line && wide) || ready_compress || long_entry);
             } else if (yl_dow(b->bdate) == 5 && morning) {
                 three_ok = three_ok && b->d2_time == b->stime && b->calc_ready == 1 &&
                            b->break_ready == 1 && b->two_max > 0.0 && b->price_ratio < 100.0;
@@ -1844,6 +2012,20 @@ static void fill_out(const tr_wpair_t *st, tr_wpair_out_t *out) {
     out->v21_guard_on = r->v21_guard_on;
     out->v21_trail = r->v21_trail;
     out->v21_trail_on = r->v21_trail_on;
+    out->meet_day = r->meet_day;
+    out->meet_sq = r->meet_sq;
+    out->meet_add = r->meet_add;
+    out->meet_hot = r->meet_hot;
+    out->meet_show_day = r->meet_show_day;
+    out->meet_show_sq = r->meet_show_sq;
+    out->buy_ready = r->buy_ready;
+    out->gap_left = r->gap_left;
+    out->sq_bars = r->disp_sq_bars;
+    out->sq_near = r->disp_sq_near;
+    out->three_show = r->disp_three;
+    out->three_ratio = r->disp_three_ratio;
+    out->break_show = r->disp_break;
+    out->break_ratio = r->disp_break_ratio;
     out->v21_flat_show = r->v21_had && r->market_position == 0 && r->pos_self == 0 && r->pos_opp == 0;
     out->entry_pending = r->entry_pending;
     out->exit_req = r->exit_req;
@@ -1895,6 +2077,7 @@ void tr_wpair_default_config(tr_wpair_config_t *cfg) {
     cfg->entry_start_time = 90000;
     cfg->flat_time = 151500;
     cfg->meet_mode = 1;
+    cfg->meet_count_mode = 1;
     cfg->diag = 1;
     cfg->split_exit = 1;
     cfg->expiry_resid_pct = 60.0;
@@ -1941,6 +2124,13 @@ int tr_wpair_init(tr_wpair_t *st, int side, const tr_wpair_config_t *cfg) {
     st->now.order_name = "";
     st->now.order2_name = "";
     st->now.v9_follow_min = -1;
+    st->now.v22_minute = -1;
+    st->now.v22_day = -1;
+    st->now.v22_start = -1;
+    st->now.v22_last = -1;
+    st->now.v22_long_open = -1;
+    st->now.v22_long_sq = -1;
+    st->now.v22_gap = -1;
     return 0;
 }
 
@@ -2168,6 +2358,8 @@ static int replay_body(tr_wpair_t *st, const tr_wpair_pxbar_t *self, size_t nsel
                 bar.sq_ready = sq[fi].ready;
                 bar.sq_ratio = sq[fi].ratio;
                 bar.sq_release = sq[fi].release;
+                bar.sq_bars = sq[fi].n50;
+                bar.sq_near = sq[fi].near;
             }
         }
         if (fed > 0) {
@@ -2411,6 +2603,7 @@ int tr_wsq_eval(const tr_wpair_pxbar_t *fut, size_t n, const tr_wsq_config_t *cf
         out[i].n40 = ready && n40 > 0 ? n40 : 0;
         out[i].n50 = ready && n50 > 0 ? n50 : 0;
         out[i].n60 = ready && n60 > 0 ? n60 : 0;
+        out[i].near = ready && n50 >= 15 && ratio >= 45.0 && ratio < 50.0 && width > prev_width;
         prev_ready = ready;
         prev_width = width;
         prev_day = day;

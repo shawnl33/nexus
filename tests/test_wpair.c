@@ -1640,10 +1640,51 @@ static void test_v12_width_price_and_release(void) {
     warm_gap(&st, 1, TUE, 70, 2.2, 110000);
     b = bar_at(1, TUE, 110000, 70, 2.2);
     b.three_ratio = 90.0;
+    b.sq_ratio = 60.0;
     b.sq_release = 1;
     o = step(&st, b);
-    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_ENTRY);
-    TR_CHECK(strcmp(o.order_name, "압축진입") == 0);
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    {
+        int i;
+        int base_min = 9 * 60;
+        for (i = 0; i < 30; i++) {
+            b = bar_at(200 + i, TUE, hhmm_from_minute(base_min + i), 60 + i, 2.2);
+            b.sq_ratio = 60.0;
+            b.three_ratio = 200.0;
+            b.low = 2.0;
+            b.high = 2.1;
+            b.d3_low = 3.0;
+            b.d3_high = 3.1;
+            o = step(&st, b);
+            TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+        }
+        for (i = 0; i <= 75; i++) {
+            int meet = i % 15 == 0;
+            b = bar_at(230 + i, TUE, hhmm_from_minute(base_min + 30 + i), 90 + i, 2.2);
+            b.sq_ratio = 40.0;
+            b.three_ratio = 90.0;
+            b.sq_release = 1;
+            if (meet) {
+                b.low = 1.2;
+                b.high = 3.2;
+                b.d3_low = 1.2;
+                b.d3_high = 3.2;
+            } else {
+                b.low = 2.0;
+                b.high = 2.1;
+                b.d3_low = 3.0;
+                b.d3_high = 3.1;
+            }
+            o = step(&st, b);
+            if (i < 75) {
+                TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+            }
+        }
+        TR_CHECK(o.order_kind == TR_WPAIR_ORDER_ENTRY);
+        TR_CHECK(strcmp(o.order_name, "압축진입") == 0);
+    }
 
     fresh_v45(&st, TR_WPAIR_LONG);
     b = bar_at(1, TUE, 100000, 40, 2.2);
@@ -1654,6 +1695,112 @@ static void test_v12_width_price_and_release(void) {
     o = step(&st, b);
     TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
     TR_CHECK(o.used_today == 0);
+}
+
+/* 장 시작 120분, 압축 30분, 삼선 15 미만, 가격비율 50 미만이면 만남 횟수 없이 압축진입. */
+static void test_meet_count_and_ready(void) {
+    tr_wpair_t st;
+    tr_wpair_bar_t b;
+    tr_wpair_out_t o;
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    b = bar_at(1, TUE, 100000, 40, 2.2);
+    b.low = 1.2;
+    b.high = 3.2;
+    b.d3_low = 1.2;
+    b.d3_high = 3.2;
+    o = step(&st, b);
+    TR_CHECK(o.meet_show_day == 1);
+    TR_CHECK(o.meet_day == 1);
+    TR_CHECK(o.meet_add == 1);
+    b = bar_at(2, TUE, 100100, 41, 2.2);
+    b.low = 1.2;
+    b.high = 3.2;
+    b.d3_low = 1.2;
+    b.d3_high = 3.2;
+    o = step(&st, b);
+    TR_CHECK(o.meet_day == 1);
+    TR_CHECK(o.meet_add == 0);
+    b = bar_at(3, TUE, 100200, 42, 2.2);
+    b.low = 2.0;
+    b.high = 2.1;
+    b.d3_low = 3.0;
+    b.d3_high = 3.1;
+    o = step(&st, b);
+    TR_CHECK(o.meet_add == 0);
+    b = bar_at(4, TUE, 100300, 43, 2.2);
+    b.low = 1.2;
+    b.high = 3.2;
+    b.d3_low = 1.2;
+    b.d3_high = 3.2;
+    b.d3_close = 4.0;
+    o = step(&st, b);
+    TR_CHECK(o.meet_day == 2);
+    TR_CHECK(o.meet_add == 1);
+    TR_CHECK(o.meet_hot == 1);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    st.cfg.meet_count_mode = 2;
+    b = bar_at(1, TUE, 100000, 40, 2.2);
+    b.low = 1.2;
+    b.high = 3.2;
+    b.d3_low = 1.2;
+    b.d3_high = 3.2;
+    o = step(&st, b);
+    b = bar_at(2, TUE, 100100, 41, 2.2);
+    b.low = 1.2;
+    b.high = 3.2;
+    b.d3_low = 1.2;
+    b.d3_high = 3.2;
+    o = step(&st, b);
+    TR_CHECK(o.meet_day == 2);
+    TR_CHECK(o.meet_add == 1);
+}
+
+static void test_v22_long_compress_entry(void) {
+    tr_wpair_t st;
+    tr_wpair_bar_t b;
+    tr_wpair_out_t o;
+    int i;
+    int base = 9 * 60;
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    for (i = 0; i <= 120; i++) {
+        b = bar_at(i + 1, TUE, hhmm_from_minute(base + i), i, 2.2);
+        b.low = 1.2;
+        b.high = 3.2;
+        b.d3_low = 1.2;
+        b.d3_high = 3.2;
+        if (i < 90) {
+            b.sq_ratio = 60.0;
+            b.three_ratio = 200.0;
+            b.price_ratio = 80.0;
+        } else {
+            b.sq_ratio = 40.0;
+            b.three_ratio = 10.0;
+            b.price_ratio = 40.0;
+        }
+        o = step(&st, b);
+        if (i < 120) {
+            TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+        }
+    }
+    TR_CHECK(o.order_kind == TR_WPAIR_ORDER_ENTRY);
+    TR_CHECK(strcmp(o.order_name, "압축진입") == 0);
+
+    fresh_v45(&st, TR_WPAIR_LONG);
+    for (i = 0; i <= 120; i++) {
+        b = bar_at(i + 1, TUE, hhmm_from_minute(base + i), 10 + i, 2.2);
+        b.sq_ratio = 40.0;
+        b.three_ratio = 10.0;
+        b.price_ratio = 40.0;
+        b.low = 1.2;
+        b.high = 3.2;
+        b.d3_low = 1.2;
+        b.d3_high = 3.2;
+        o = step(&st, b);
+        TR_CHECK(o.order_kind == TR_WPAIR_ORDER_NONE);
+    }
 }
 
 static void test_v9_stop_and_idle_cut(void);
@@ -1675,6 +1822,8 @@ int main(void) {
     test_v14_open_loss_share_and_bands();
     test_v12_gap_and_high_block();
     test_v12_width_price_and_release();
+    test_v22_long_compress_entry();
+    test_meet_count_and_ready();
     test_v12_either_leg_take_and_weekday_trail();
     test_partial_profit_and_protection();
     test_expiry_priority();

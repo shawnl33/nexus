@@ -562,7 +562,8 @@ void tr_fxv3_run_eval(tr_fxv3_run_t *s, int64_t date, int64_t time_hhmmss,
     }
     double mid = (high + low) / 2.0;
     tr_fxreg_input_t rin = {
-        .session_reset = reset, .session_bars = s->session_bars, .price = mid, .bar_open = bar_open,
+        .session_reset = reset, .session_bars = s->session_bars, .price = mid,
+        .sdate = date, .stime = time_hhmmss,
     };
     tr_fxreg_eval(&s->reg, &rin);
     tr_fxp2_input_t pin = {

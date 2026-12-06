@@ -34,6 +34,7 @@ static tr_ksv_input_t make_bar(int i, int64_t bdate, int32_t day_index) {
     in.day_index = day_index;
     in.current_bar = i;
     in.bar_open = (tr_time_us_t)i * 60000000;
+    in.stime = (int64_t)(90000 + i * 100); /* 봉마다 sTime이 다르다 */
     in.high = 100.0 + i;
     in.low = 99.0 + i;
     in.close = 100.0 + i;

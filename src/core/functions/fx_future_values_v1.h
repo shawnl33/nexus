@@ -5,7 +5,9 @@
  * 세션 키·리셋 신호를 만들어 하부 4모듈(FXRegV1×2 호출부, FXPredictV2, FXCurveV1,
  * FXSwingV1)을 순서대로 호출해 핵심 18값을 출력한다. 표시 없음 (원본 1줄).
  *
- * - 세션 키: WSF_FXSessionKeyV1(sDate,sTime) (원본 150줄). FX초기화 =
+ * - 세션 키: 기본은 WSF_FXSessionKeyV1(sDate,sTime) (원본 150줄).
+ *   bdate_key가 1이면 키는 date 그대로다 (WSF_KFDayFutureValuesV3_CO의 BDate).
+ *   FX초기화 =
  *   CurrentBar==1 || 키 != 키[1], FX세션봉수는 리셋 시 1, 아니면 [1]+1 (152~155줄).
  *   포팅은 호출자가 넘기는 date/time으로 키를 계산하고, 봉 상대 시리즈([1] 참조)는
  *   봉 말 스냅샷으로 재현한다 (새 봉 첫 평가에 갱신, 같은 봉 재평가는 복원).
@@ -57,11 +59,12 @@ typedef struct {
 } tr_fxfv_config_t;
 
 typedef struct {
-    int64_t date;          /* sDate (yyyymmdd) */
-    int64_t time;          /* sTime (hhmmss) */
+    int64_t date;          /* sDate (yyyymmdd). bdate_key면 BDate */
+    int64_t time;          /* sTime (hhmmss). bdate_key면 세션 키에 쓰지 않는다 */
     tr_time_us_t bar_open; /* 새 봉 판정 (하부 모듈 공용) */
     double high, low, close;
     double volume;         /* V (현재 봉 누적 거래량) */
+    int bdate_key;         /* 1이면 세션 키 = date (국내 영업일). 0이면 FX 세션 키 */
 } tr_fxfv_input_t;
 
 typedef struct {

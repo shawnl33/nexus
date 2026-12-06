@@ -34,11 +34,24 @@ static void test_daily_reset(void) {
     tr_obd2_eval(&s, 700.0, 300.0, 100);
     tr_obd2_eval(&s, 700.0, 300.0, 100);
 
-    /* 일자 변경 → 상태 리셋: 첫 평가처럼 동작 */
+    /* 일자 변경 첫 유효 봉은 호가시작을 다시 연다 */
     tr_obd2_eval(&s, 600.0, 400.0, 101);
     TR_CHECK(fabs(s.score - 20.0) < 1e-9);
     TR_CHECK(s.state == 1);
-    TR_CHECK(s.slope3 == 0.0); /* 이력도 리셋 */
+    TR_CHECK(s.slope3 == 0.0);
+}
+
+/* 다음날 평균은 그날 봉만 본다. 전날 60이 평균에 섞이면 0이 아니다. */
+static void test_new_day_average_ignores_prior_day(void) {
+    tr_obd2_t s;
+    tr_obd2_init(&s, 1.0, 100.0, false, true);
+    tr_obd2_eval(&s, 800.0, 200.0, 100);
+    tr_obd2_eval(&s, 800.0, 200.0, 100);
+    tr_obd2_eval(&s, 800.0, 200.0, 100);
+    tr_obd2_eval(&s, 500.0, 500.0, 101);
+    tr_obd2_eval(&s, 500.0, 500.0, 101);
+    tr_obd2_eval(&s, 500.0, 500.0, 101);
+    TR_CHECK(fabs(s.score) < 1e-9);
 }
 
 static void test_invalid_when_no_book(void) {
@@ -48,10 +61,28 @@ static void test_invalid_when_no_book(void) {
     TR_CHECK(s.validity == TR_VALIDITY_MISSING);
     TR_CHECK(s.score == 0.0 && s.slope3 == 0.0 && s.state == 0);
 
-    /* 무효 평가는 시계열을 갱신하지 않는다: 이후 첫 유효 평가가 첫 평가처럼 동작 */
+    /* 아직 유효 평가가 없으면 다음 유효 봉이 첫 평가다 */
     tr_obd2_eval(&s, 700.0, 300.0, 100);
     TR_CHECK(fabs(s.score - 40.0) < 1e-9);
     TR_CHECK(s.quote_no == 0);
+}
+
+/* 무효 봉은 핵심점수를 건너뛰지 않고 직전 값으로 한 칸을 차지한다.
+ * 60, 40, (40 이월), 20 → 평균3 = (20+40+40)/3. 무효를 빼면 (20+40+60)/3 이다. */
+static void test_invalid_bar_carries_core(void) {
+    tr_obd2_t s;
+    tr_obd2_init(&s, 10.0, 35.0, false, true);
+    tr_obd2_eval(&s, 800.0, 200.0, 100); /* core 60, 호가번호 0 */
+    tr_obd2_eval(&s, 700.0, 300.0, 100); /* core 40, 호가번호 1 */
+    tr_obd2_eval(&s, 0.0, 0.0, 100);
+    TR_CHECK(s.validity == TR_VALIDITY_MISSING);
+    TR_CHECK(s.quote_no == 1);
+
+    tr_obd2_eval(&s, 600.0, 400.0, 100); /* core 20, 호가번호 2 */
+    double ma3 = (20.0 + 40.0 + 40.0) / 3.0;
+    double expect = (20.0 * 60.0 + ma3 * 25.0 + ma3 * 15.0) / 100.0;
+    TR_CHECK(fabs(s.score - expect) < 1e-9);
+    TR_CHECK(s.slope3 == 0.0);
 }
 
 static void test_stock_sign(void) {
@@ -97,7 +128,9 @@ static void test_avg_total_running(void) {
 int main(void) {
     test_futures_scores_and_state();
     test_daily_reset();
+    test_new_day_average_ignores_prior_day();
     test_invalid_when_no_book();
+    test_invalid_bar_carries_core();
     test_stock_sign();
     test_sign_reverse();
     test_slope3_series();

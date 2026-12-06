@@ -6,9 +6,9 @@
  * 양매도 시그널, 위클리 합산수익률·프라이스링크 4개, 국내선물 스나이퍼 Data2의
  * 실행문은 같다. 15초 점수는 없다.
  *
- * 한 상태가 WSF_KSValues1mV1, 세션 키, 5/15/30분 WSF_KSSynthetic1mV1을 갖고
+ * 한 상태가 WSF_KSValues1mV1, 세션 키 다섯 개, 5/15/30분 WSF_KSSynthetic1mV1을 갖고
  * 삼선·오선·평탄회귀차·마켓중심차·삼선구간이탈·점수 가산까지 계산한다.
- * 다섯 곳의 WSF_KSSession1mV1은 같은 BDate/DayIndex/CurrentBar라 키를 한 번만 구한다.
+ * WSF_KSSession1mV1은 호출부마다 장번호가 따로다. 삼선, 오선, 기준선, 마켓, 이탈 순이다.
  * 진입은 삼선 비율, 청산은 두 구간 가격비율을 본다.
  * 같은 봉 재평가는 직전 봉 말에서 다시 계산한다. 값 대입은 그 봉의 [1]을 바꾸지 않는다.
  * 화면의 페어 시뮬(tr_wpair_replay)만 이 함수를 호출한다. 실주문은 없다.
@@ -116,8 +116,17 @@ typedef struct {
     int first_break, compound, px_cond;
 } tr_ksscore_brk_t;
 
+enum {
+    TR_KSSCORE_SESS_THREE = 0, /* 삼선_세션키 */
+    TR_KSSCORE_SESS_FIVE,      /* 오선_세션키 */
+    TR_KSSCORE_SESS_REG,       /* 세션키 (평탄회귀) */
+    TR_KSSCORE_SESS_MKT,       /* 마켓_세션키 */
+    TR_KSSCORE_SESS_BRK,       /* 이탈_구간세션키 */
+    TR_KSSCORE_SESS_N
+};
+
 typedef struct {
-    int64_t session_key;
+    int64_t session_key[TR_KSSCORE_SESS_N];
     tr_ksscore_lane_t three, five, reg, mkt;
     tr_ksscore_brk_t brk;
 } tr_ksscore_series_t;
@@ -125,7 +134,7 @@ typedef struct {
 typedef struct {
     tr_ksscore_config_t cfg;
     tr_ksv_t values;
-    tr_ks_session_t session; /* 점수 블록의 세션 키. 값·합성과는 별도 상태 */
+    tr_ks_session_t session[TR_KSSCORE_SESS_N]; /* 호출부별 WSF_KSSession1mV1 */
     tr_kssyn_t syn[3];       /* 5, 15, 30분 */
     tr_ksscore_series_t series;
     tr_ksscore_series_t snap; /* 직전 봉 말 */

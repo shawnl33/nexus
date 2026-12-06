@@ -41,7 +41,9 @@ bool tr_ksscore_init(tr_ksscore_t *s, const tr_ksscore_config_t *cfg) {
     if (!tr_ksv_init(&s->values, &cfg->values)) {
         return false;
     }
-    tr_ks_session_init(&s->session);
+    for (int i = 0; i < TR_KSSCORE_SESS_N; i++) {
+        tr_ks_session_init(&s->session[i]);
+    }
     const int32_t mins[3] = {5, 15, 30};
     const int32_t periods[3] = {cfg->reg_period_5, cfg->reg_period_15, cfg->reg_period_30};
     for (int i = 0; i < 3; i++) {
@@ -301,14 +303,21 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
     kin.day_index = in->day_index;
     kin.current_bar = in->current_bar;
     kin.bar_open = in->bar_open;
+    kin.stime = in->cur_time;
     kin.high = in->high;
     kin.low = in->low;
     kin.close = in->close;
     kin.volume = in->volume;
     tr_ksv_eval(&s->values, &kin);
 
-    int64_t key = tr_ks_session_eval(&s->session, is_new, in->current_bar, in->bdate, in->day_index);
-    int session_reset = in->current_bar == 1 || key != prev->session_key;
+    /* 원본 호출 순서: 삼선, 오선, 기준선, 마켓, 이탈. 각 호출부는 자기 장번호를 갖는다. */
+    int64_t key[TR_KSSCORE_SESS_N];
+    int reset[TR_KSSCORE_SESS_N];
+    for (int i = 0; i < TR_KSSCORE_SESS_N; i++) {
+        key[i] = tr_ks_session_eval(&s->session[i], is_new, in->current_bar, in->bdate,
+                                    in->day_index);
+        reset[i] = in->current_bar == 1 || key[i] != prev->session_key[i];
+    }
 
     for (int i = 0; i < 3; i++) {
         tr_kssyn_input_t sin;
@@ -331,17 +340,17 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
     int three_on = t[0] != 0.0 && t[1] != 0.0 && t[2] != 0.0;
     int five_on = three_on && t[3] != 0.0 && t[4] != 0.0;
     tr_ksscore_lane_t three, five, reg, mkt;
-    lane_eval(&three, &prev->three, session_reset, in->current_bar, three_on, t, 3, in->low,
-              in->close, 1);
-    lane_eval(&five, &prev->five, session_reset, in->current_bar, five_on, t, 5, in->low, in->close,
-              1);
+    lane_eval(&three, &prev->three, reset[TR_KSSCORE_SESS_THREE], in->current_bar, three_on, t, 3,
+              in->low, in->close, 1);
+    lane_eval(&five, &prev->five, reset[TR_KSSCORE_SESS_FIVE], in->current_bar, five_on, t, 5,
+              in->low, in->close, 1);
 
     double reg_px[4] = {s->values.out.reg_flat, s->syn[0].out_reg, s->syn[1].out_reg,
                         s->syn[2].out_reg};
     int reg_on = s->values.out.reg_flat != 0.0 && s->syn[0].out_reg_valid && s->syn[1].out_reg_valid &&
                  s->syn[2].out_reg_valid;
-    lane_eval(&reg, &prev->reg, session_reset, in->current_bar, reg_on, reg_px, 4, in->low, in->close,
-              0);
+    lane_eval(&reg, &prev->reg, reset[TR_KSSCORE_SESS_REG], in->current_bar, reg_on, reg_px, 4, in->low,
+              in->close, 0);
 
     double mkt_px[4] = {s->values.out.market_center, s->syn[0].out_mkt, s->syn[1].out_mkt,
                         s->syn[2].out_mkt};
@@ -351,8 +360,8 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
         mkt_n = 4;
         mkt_on = mkt_on && s->syn[2].out_mkt_valid;
     }
-    lane_eval(&mkt, &prev->mkt, session_reset, in->current_bar, mkt_on, mkt_px, mkt_n, in->low,
-              in->close, 0);
+    lane_eval(&mkt, &prev->mkt, reset[TR_KSSCORE_SESS_MKT], in->current_bar, mkt_on, mkt_px, mkt_n,
+              in->low, in->close, 0);
     three_paint(&three, &reg, &mkt, in->high, in->low);
 
     double slack = fmax(0.0, s->cfg.slack_ticks) * s->cfg.values.price_scale;
@@ -360,8 +369,8 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
     double tgt_hi, tgt_lo, cur_range, prev_range, two_hi, two_lo, two_range, price_ratio;
     int changed = 0, pos = 0;
     break_eval(&brk, &tgt_hi, &tgt_lo, &cur_range, &prev_range, &two_hi, &two_lo, &two_range,
-               &price_ratio, &changed, &pos, &prev->brk, session_reset, three_on, t[0], t[1], t[2],
-               in->high, in->low, in->close, slack);
+               &price_ratio, &changed, &pos, &prev->brk, reset[TR_KSSCORE_SESS_BRK], three_on, t[0],
+               t[1], t[2], in->high, in->low, in->close, slack);
 
     /* 572~677. 복합·가격이탈·첫 이탈의 [1]은 직전 봉이다. 80 초과면 비율점을 0으로 두고,
      * 가격비율 40 미만의 1점은 다시 보장한다. */
@@ -387,7 +396,7 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
             dn = 1;
         }
     }
-    if (!session_reset && three_on) {
+    if (!reset[TR_KSSCORE_SESS_BRK] && three_on) {
         if (prev->brk.first_break == 1) {
             dn = 1;
         }
@@ -395,7 +404,7 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
             up = 1;
         }
     }
-    if (!session_reset) {
+    if (!reset[TR_KSSCORE_SESS_BRK]) {
         if (prev->brk.compound == 1 || prev->brk.px_cond == 1) {
             dn = 1;
         }
@@ -427,7 +436,7 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
             score--;
         }
     }
-    if (!session_reset && three_on) {
+    if (!reset[TR_KSSCORE_SESS_BRK] && three_on) {
         if (prev->brk.first_break == 1) {
             score--;
         }
@@ -435,7 +444,7 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
             score++;
         }
     }
-    if (!session_reset) {
+    if (!reset[TR_KSSCORE_SESS_BRK]) {
         if (prev->brk.px_cond == 1) {
             score--;
         }
@@ -473,7 +482,7 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
         ratio_score = ratio_score < 1 ? 1 : ratio_score;
     }
 
-    s->series.session_key = key;
+    memcpy(s->series.session_key, key, sizeof(key));
     s->series.three = three;
     s->series.five = five;
     s->series.reg = reg;
@@ -488,8 +497,8 @@ void tr_ksscore_eval(tr_ksscore_t *s, const tr_ksscore_input_t *in) {
 
     memset(&s->out, 0, sizeof(s->out));
     s->out.calc_ready = 1;
-    s->out.session_key = key;
-    s->out.session_reset = session_reset;
+    s->out.session_key = key[TR_KSSCORE_SESS_BRK];
+    s->out.session_reset = reset[TR_KSSCORE_SESS_BRK];
     s->out.stage_score = s->values.out.score;
     s->out.reg_flat = s->values.out.reg_flat;
     s->out.market_center = s->values.out.market_center;
