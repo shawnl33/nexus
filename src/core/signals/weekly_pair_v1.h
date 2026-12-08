@@ -34,6 +34,9 @@
 #define TR_WPAIR_RULES_V34 0
 #define TR_WPAIR_RULES_V45 1
 #define TR_WPAIR_RULES_V12 2
+#define TR_WPAIR_RULES_V13 3
+#define TR_WPAIR_RULES_V16 4
+#define TR_WPAIR_RULES_V20 5
 
 #define TR_WPAIR_ORDER_NONE 0
 #define TR_WPAIR_ORDER_ENTRY 1
@@ -365,6 +368,7 @@ typedef struct {
     int v16_stop_run;
     int v16_stop_prev;
     int v16_saw30;
+    int pre10; /* V13: 1차 전 합산 +10 도달 */
     int v16_single;
     int32_t v16_single_bar;
     double v16_half;

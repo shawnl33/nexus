@@ -355,6 +355,7 @@ static void v9_reset(tr_wpair_rt *r, int32_t qty, int minute, int64_t date) {
     r->v16_stop_run = 0;
     r->v16_stop_prev = 0;
     r->v16_saw30 = 0;
+    r->pre10 = 0;
     r->v16_single = 0;
     r->v16_single_bar = -1;
     r->v16_half = 0.0;
@@ -1034,7 +1035,7 @@ static void v21_watch_compress(tr_wpair_rt *r, const tr_wpair_bar_t *b, int sinc
 
 static int v21_first_hit(const tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_wpair_bar_t *b,
                          int second_time_valid, int since_entry) {
-    const double goal = r->v21_goal15 ? 15.0 : 10.0;
+    const double goal = r->v21_goal15 ? (cfg->ruleset == TR_WPAIR_RULES_V20 ? 20.0 : 15.0) : 10.0;
     const int slow7 = !r->v21_goal15 && cfg->split_exit == 1 && since_entry >= 30 && b->sq_ready == 1 &&
                       b->sq_ratio < 50.0 && r->pair_pct >= 7.0;
     return second_time_valid && (r->pair_pct >= goal || slow7);
@@ -1123,6 +1124,17 @@ static void v20_prepare(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_w
     if (!post_first) {
         r->v18_trail_high = 0.0;
         r->v18_trail_line = 0.0;
+    } else if (cfg->ruleset == TR_WPAIR_RULES_V20 && r->v20_book_ok && !r->v20_opp_wait) {
+        const double interval = dmax(0.01, cfg->trail_interval);
+        const int since_first = r->v9_follow_date == b->sdate && r->v9_follow_min >= 0 ? minute - r->v9_follow_min : -1;
+        r->v18_trail_high = dmax(r->v18_trail_high, r->v20_book);
+        if (r->v18_trail_high >= 30.0) {
+            r->v18_trail_line = dmax(r->v18_trail_line,
+                                     30.0 + int_portion(dmax(0.0, r->v18_trail_high - 30.0) / interval) * interval -
+                                         interval);
+            r->v20_trail_fire = since_entry >= 60 && since_first >= imax(0, cfg->trail_wait_min) &&
+                                r->v20_book <= r->v18_trail_line;
+        }
     } else if (self_ok && opp_ok && (r->pos_self + r->pos_opp) > 0) {
         const double interval = dmax(0.01, cfg->trail_interval);
         const double blue = (self_ret + opp_ret) / 2.0;
@@ -1136,7 +1148,7 @@ static void v20_prepare(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_w
             r->v21_trail = r->v18_trail_line;
         }
     }
-    {
+    if (cfg->ruleset == TR_WPAIR_RULES_V12) {
         const int prev_ok = r->v21_blue_ok;
         const double prev_blue = r->v21_blue;
         int weight_ok = 0;
@@ -1175,6 +1187,8 @@ static void v20_prepare(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_w
         } else {
             r->v21_blue_ok = 0;
         }
+    } else {
+        r->v21_candidate = 0;
     }
     if (!post_first && !r->first_done && !r->first_pending && r->v20_book_ok && since_entry >= 0 && since_entry < 30 &&
         r->pos_self >= 2 && r->pos_opp >= 2 && r->pos_self == r->self_qty && r->pos_opp == r->opp_qty &&
@@ -1210,11 +1224,11 @@ static void v20_finish(tr_wpair_rt *r, const tr_wpair_config_t *cfg, const tr_wp
         (r->pos_self + r->pos_opp) > 0) {
         flatten_legs(r, 30, "전체10후최소3보호");
     }
-    if (r->v21_broke20 && r->v21_blue_ok && r->v21_blue <= 3.0 && r->order_kind != TR_WPAIR_ORDER_ENTRY &&
-        (r->pos_self + r->pos_opp) > 0) {
+    if (cfg->ruleset == TR_WPAIR_RULES_V12 && r->v21_broke20 && r->v21_blue_ok && r->v21_blue <= 3.0 &&
+        r->order_kind != TR_WPAIR_ORDER_ENTRY && (r->pos_self + r->pos_opp) > 0) {
         flatten_legs(r, 34, "합산20후3전량보호");
     }
-    if (r->v21_candidate) {
+    if (cfg->ruleset == TR_WPAIR_RULES_V12 && r->v21_candidate) {
         const int expiry = v21_expiry_day(cfg, b);
         int32_t call_cut = expiry ? v21_half(r->pos_self, 0) : r->pos_self;
         int32_t put_cut = expiry ? v21_half(r->pos_opp, 0) : r->pos_opp;
@@ -1274,7 +1288,13 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
     const int side = st->side;
     const int held = r->market_position == side;
     const double sgn = (double)side;
-    const int v12 = side == TR_WPAIR_LONG && cfg->ruleset == TR_WPAIR_RULES_V12;
+    const int weekly = side == TR_WPAIR_LONG &&
+                       (cfg->ruleset == TR_WPAIR_RULES_V12 || cfg->ruleset == TR_WPAIR_RULES_V13 ||
+                        cfg->ruleset == TR_WPAIR_RULES_V16 || cfg->ruleset == TR_WPAIR_RULES_V20);
+    const int modern = cfg->ruleset == TR_WPAIR_RULES_V12;
+    const int v20on = modern || cfg->ruleset == TR_WPAIR_RULES_V20;
+    const int v16ex = v20on || cfg->ruleset == TR_WPAIR_RULES_V16;
+    const int v12 = weekly;
     if (v12) {
         double rate = 0.0;
         int have = b->d2_has_gap && b->d2_prev_close > 0.0 && b->d2_day_open > 0.0;
@@ -1522,9 +1542,11 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0
                                              ? minute_now - r->v9_entry_min
                                              : -1;
-                v21_watch_compress(r, b, since_entry);
+                if (v20on) {
+                    v21_watch_compress(r, b, since_entry);
+                }
             }
-            if (v12 && cfg->split_exit == 1 && r->contracts == 1 && !r->first_done &&
+            if (v16ex && cfg->split_exit == 1 && r->contracts == 1 && !r->first_done &&
                 !r->first_pending && !r->v16_single && second_time_valid) {
                 const int minute_now = minute_of(b->stime);
                 const int since_entry = r->v9_entry_date == b->sdate && r->v9_entry_min >= 0
@@ -1571,6 +1593,9 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 if (r->pair_pct >= 30.0) {
                     r->v16_saw30 = 1;
                 }
+                if (!r->first_done && r->pair_pct >= 10.0) {
+                    r->pre10 = 1;
+                }
                 if (r->pair_pct <= -20.0) {
                     r->v16_stop_run = 1;
                     if (r->v9_hist_n >= 1 && minute_now - r->v9_m[1] == 1) {
@@ -1580,7 +1605,9 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                     r->v16_stop_run = 0;
                 }
                 r->v16_stop_prev = r->v16_stop_run;
-                v16_guard_see(r, b);
+                if (v16ex) {
+                    v16_guard_see(r, b);
+                }
             } else if (v12) {
                 r->v16_stop_run = 0;
                 r->v16_stop_prev = 0;
@@ -1594,8 +1621,13 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 v16_pre = !r->first_done && !r->first_pending && !r->v16_single && !v16_target;
             }
             const int post_first = v12 && r->first_done && !r->first_pending;
-            if (v12) {
+            if (v20on) {
                 v20_prepare(r, cfg, b, post_first);
+            } else if (v12) {
+                r->v20_book_ok = 0;
+                r->v20_flat = 0;
+                r->v20_trail_fire = 0;
+                r->v21_candidate = 0;
             }
             if (v12 && !post_first && r->v16_saw30 && r->pair_pct < 10.0 && r->contracts > 0) {
                 r->exit_req = 1;
@@ -1640,9 +1672,14 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 }
                 full_ok = r->v9_full_qty > 0 && r->contracts == r->v9_full_qty &&
                           !r->v9_full_cut && !r->first_pending && !r->low_pending;
-                if (r->contracts > 0 && b->sq_ready == 1 && b->sq_ratio < 40.0 && r->pair_pct < 0.0 &&
+                if (v16ex && r->contracts > 0 && b->sq_ready == 1 && b->sq_ratio < 40.0 && r->pair_pct < 0.0 &&
                     ((r->first_done && r->v16_sig_bar >= 0 && b->d2_day_index > r->v16_sig_bar) ||
                      (r->v16_single && r->v16_single_bar >= 0 && b->d2_day_index > r->v16_single_bar))) {
+                    r->exit_req = 1;
+                    r->exit_reason = 18;
+                } else if (!v16ex && r->pre10 && r->first_done && !r->first_pending && r->contracts > 0 &&
+                           r->contracts < r->first_prev_qty && b->sq_ready == 1 && b->sq_ratio < 40.0 &&
+                           r->pair_pct < 0.0) {
                     r->exit_req = 1;
                     r->exit_reason = 18;
                 } else if (cfg->split_exit == 1 && r->v16_half > 0.0 && r->pair_pct <= -r->v16_half &&
@@ -1654,7 +1691,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                            r->trail_active && r->pair_pct <= r->trail_protect) {
                     r->exit_req = 1;
                     r->exit_reason = 14;
-                } else if (r->v16_guard_allow && r->contracts > 0) {
+                } else if (v16ex && r->v16_guard_allow && r->contracts > 0) {
                     r->exit_req = 1;
                     r->exit_reason = 27;
                 } else if (!r->first_done && !r->first_pending && !r->v16_single && r->contracts >= 2 &&
@@ -1664,12 +1701,13 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 } else if (!r->v9_follow_done && r->v9_follow_min >= 0 && r->v9_follow_date == b->sdate &&
                            r->v9_entry_date == b->sdate && since_entry >= 120 &&
                            minute - r->v9_follow_min >= 60 && !r->first_pending && r->contracts >= 2 &&
-                           b->sq_ready == 1 && b->sq_ratio < 40.0 && r->pair_pct >= 8.0 && decline) {
+                           b->sq_ready == 1 && b->sq_ratio < 40.0 && r->pair_pct >= 8.0 &&
+                           (!v16ex || decline)) {
                     v9_reason = 24;
                 } else if (v16_pre && r->contracts >= 2 && !r->v9_time_done && since_entry >= 15 &&
                            b->sq_ready == 1 && b->sq_ratio < 50.0 && r->pair_pct >= 5.0 &&
                            r->v9_hist_n >= 1 && minute - r->v9_m[1] == 1 && r->v9_p[1] >= 5.0 &&
-                           r->pair_pct < r->v9_p[1]) {
+                           (!v16ex || r->pair_pct < r->v9_p[1])) {
                     v9_reason = 25;
                 } else if (v16_pre && r->contracts >= 2 && !r->v9_time_done && !r->v9_early_done &&
                            elapsed30 && sq60 && full_ok && r->v9_trough < -9.0 && r->v9_obs > 0 &&
@@ -1842,7 +1880,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
             r->first_done = 1;
             r->first_basis_pct = r->pair_pct;
             r->first_prev_qty = r->contracts;
-            if (v12) {
+            if (modern) {
                 const int self_loser = r->self_entry > 0.0 && b->close < r->self_entry;
                 const int opp_loser = r->opp_entry > 0.0 && b->d3_close < r->opp_entry;
                 r->first_qty = r->pos_self >= 2 ? v21_half(r->pos_self, self_loser) : 0;
@@ -1850,16 +1888,30 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                 if (r->v20_opp_cut == r->first_qty) {
                     r->v20_opp_cut = 0;
                 }
-            } else if (r->first_prev_qty == int_portion((double)r->first_prev_qty / 2.0) * 2) {
+            } else if (cfg->ruleset == TR_WPAIR_RULES_V20 && r->v20_asym) {
+                int32_t call_cut = int_portion((double)r->pos_self * 0.5);
+                int32_t put_cut = int_portion((double)r->pos_opp * 0.5);
+                if (r->v20_self_loser && r->pos_self >= 2) {
+                    call_cut = imin(r->pos_self - 1, int_portion((double)r->pos_self * 0.75));
+                }
+                if (r->v20_opp_loser && r->pos_opp >= 2) {
+                    put_cut = imin(r->pos_opp - 1, int_portion((double)r->pos_opp * 0.75));
+                }
+                r->first_qty = call_cut;
+                r->v20_opp_cut = put_cut > 0 && put_cut != call_cut ? put_cut : 0;
+            } else if (v16ex || r->first_prev_qty == int_portion((double)r->first_prev_qty / 2.0) * 2) {
+                r->v20_opp_cut = 0;
                 r->first_qty = int_portion((double)r->first_prev_qty * 0.5);
             } else {
+                r->v20_opp_cut = 0;
                 r->first_qty = int_portion((double)r->first_prev_qty * 0.75);
             }
             r->first_reason = r->exit_reason;
             if (v12) {
                 r->v16_sig_bar = b->d2_day_index;
                 v16_arm_guard(r, b, r->pair_pct,
-                              half_stop_width(r->pair_pct, b->bdate, cfg->expiry_override == 1));
+                              v16ex ? half_stop_width(r->pair_pct, b->bdate, cfg->expiry_override == 1)
+                                    : r->pair_pct * 0.5);
                 if (r->v9_follow_min < 0) {
                     r->v9_follow_min = minute_of(b->stime);
                     r->v9_follow_date = b->sdate;
@@ -1893,7 +1945,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                            exit_all_name(r->exit_reason, v12));
             }
         }
-        if (v12) {
+        if (v20on) {
             v20_finish(r, cfg, b);
         }
     }
@@ -1912,7 +1964,7 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                            b->three_peak > 0.0 && b->three_ratio < applied;
             meet_display_step(r, cfg, b);
             r->buy_ready = 0;
-            if (v12) {
+            if (v12 && modern) {
                 const int three_line = v12_three_ok(cfg, b, r->morn_hi_any);
                 int long_entry = 0;
                 const int compress = v22_compress_entry(r, cfg, b, &long_entry);
@@ -1932,6 +1984,21 @@ static void run_bar(tr_wpair_t *st, const tr_wpair_bar_t *b) {
                                b->next_sdate == b->sdate && b->next_stime < cfg->flat_time && cfg->trade_off == 0 &&
                                r->gap_entry &&
                                ((three_line && wide) || ready_compress || long_entry);
+            } else if (v12) {
+                const int three_line = v12_three_ok(cfg, b, r->morn_hi_any);
+                const int release = b->sq_release && b->three_ready == 1 && b->three_peak > 0.0 &&
+                                    b->three_ratio <= 100.0;
+                const int wide = b->sq_ready && b->sq_ratio >= 50.0;
+                if (three_line && wide) {
+                    entry_path = 1;
+                } else if (release && wide) {
+                    entry_path = 2;
+                }
+                three_ok = entry_path != 0;
+                r->buy_ready = period_ok && synced && b->d2_date == b->sdate && b->d2_time == b->stime &&
+                               b->d2_day_index >= imax(30, cfg->entry_start_bar) && b->stime < cfg->flat_time &&
+                               b->next_sdate == b->sdate && b->next_stime < cfg->flat_time && cfg->trade_off == 0 &&
+                               r->gap_entry && entry_path != 0;
             } else if (yl_dow(b->bdate) == 5 && morning) {
                 three_ok = three_ok && b->d2_time == b->stime && b->calc_ready == 1 &&
                            b->break_ready == 1 && b->two_max > 0.0 && b->price_ratio < 100.0;
